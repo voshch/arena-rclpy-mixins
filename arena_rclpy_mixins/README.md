@@ -20,7 +20,7 @@ Sourced from `__init__.py` plus the submodules it re-exports.
 | `LifecycleClient` | mixin | Sync `get_lifecycle_state`, `change_lifecycle_state`, `wait_for_lifecycle_state` | Driving a peer lifecycle node from sync code |
 | `AsyncLifecycleClient` | mixin | Async `*_async` variants of the above via `ClientWrapper` | Driving a peer lifecycle node from `async` context |
 | `ServiceNamespace` | mixin | `service_namespace(*parts)`: node-FQN-prefixed `Namespace` | Correct service/topic prefixing (rclpy ignores node namespace for services) |
-| `TimeNode` | mixin | `.sim_time`, `.wall_time`, `.time`, `.wall_clock`, `.create_timer()`, `.wall_timer()`, `.sim_time_rate()` | Any node that needs clock utilities |
+| `TimeNode` | mixin | `.sim_time`, `.note_sim_time()`, `.wall_time`, `.time`, `.wall_clock`, `.create_timer()`, `.wall_timer()`, `.sim_time_rate()` | Any node that needs clock utilities |
 | `ClockEcho` | class | `publish(msg)`, `close()`: resends the latest message on a repeated `/clock` | Lockstep beats that must answer the scheduler's repeated clock |
 | `Time` | class | Arithmetic, comparable, converts between `rclpy.time.Time`, `builtin_interfaces.msg.Time`, `rosgraph_msgs.msg.Clock`, and `float` | Time math without rclpy churn |
 | `AsyncNode` | class | `await_ros()`, `loop_future()`, `wait_for()`, `sync_wrap()`, `ros_callback()`, `create_client_wrapper()`, `create_action_client_wrapper()`, `do_launch()` | Nodes mixing async and sync code |
@@ -36,6 +36,7 @@ Sourced from `__init__.py` plus the submodules it re-exports.
 | `ClassRegistry` | class | Lazy `key -> class` registry with `.register(key)` decorator, cached on first `.get(key)` | Kind-based class lookup (e.g. simulator kind to class) |
 | `FactoryRegistry` | class | Like `ClassRegistry` but factory is called fresh on every `.get(key, *args)` | Per-call factory dispatch |
 | `AsyncFactoryRegistry` | class | Async version of `FactoryRegistry`; `.get()` returns an `Awaitable` | Async factory dispatch |
+| `step_socket` | module | `StepSocket(path, step, log_error)` answers each request for n physics steps on a UNIX seqpacket socket with `step(n)`, on the thread of its connection. It replaces a stale socket file, waits up to `TAKEOVER_S` (5 s) for a server that still answers on the path, then takes it over, and `close()` removes the path only while it names its own socket. `socket_path()` is `/tmp/arena-step-<ROS_DOMAIN_ID>.sock`, `enabled()` is false under `ARENA_STEP_LINK=ros` | The step socket of the MuJoCo and flatsim servers |
 
 ## Mixins and `ArenaMixinNode`
 
@@ -77,7 +78,10 @@ ROS callbacks.
 
 `TimeNode` subscribes to `/clock` and exposes `.sim_time` (latest simulated
 time, under `use_sim_time` never behind the node clock and updated on its
-jumps, so a sim clock timer reads the time that fired it), `.wall_time`
+jumps, so a sim clock timer reads the time that fired it, and never behind a
+noted time). `note_sim_time(now)` advances `.sim_time` to a time reported
+outside `/clock`, such as a step reply, never backwards, and wakes
+`await_sim_time`. A later `/clock` behind it leaves it in place. `.wall_time`
 (datetime-based wall clock), and `.time` (delegates to the node clock,
 respecting `use_sim_time`). `wall_timer(period, cb)` creates a timer driven by
 the steady wall clock regardless of `use_sim_time`. Every sim clock timer from
