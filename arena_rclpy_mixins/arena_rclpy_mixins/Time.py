@@ -192,6 +192,7 @@ class TimeNode(rclpy.node.Node):
         )
         self.__sim_time: Time = Time()
         self.__noted: Time | None = None
+        self.__last_clock: Time | None = None
         self.__time_lock = threading.Lock()
         self.__wall_clock: rclpy.clock.Clock | None = None
         self.__clock_waiters: list[tuple[asyncio.AbstractEventLoop, asyncio.Future[None]]] = []
@@ -209,12 +210,15 @@ class TimeNode(rclpy.node.Node):
             return Time.parse(clock.now())
         return None
 
-    def __on_clock_jump(self, _jump: rclpy.clock.TimeJump) -> None:
+    def __on_clock_jump(self, jump: rclpy.clock.TimeJump) -> None:
         """Holds the node clock's new time before any timer on that clock is dispatched."""
         now = self.__ros_time()
         if now is not None:
             with self.__time_lock:
-                self.__sim_time = now
+                if jump.delta.nanoseconds < 0:
+                    self.__noted = None
+                noted = self.__noted
+                self.__sim_time = noted if noted is not None and now < noted else now
 
     def __settle_owed(self) -> None:
         """Moves each timer a repeated dispatch pushed back onto its grid, unless it was cancelled, retuned or reset since or the clock is a period or more past that call."""
@@ -243,6 +247,10 @@ class TimeNode(rclpy.node.Node):
         ros_now = self.__ros_time()
         latest = now if ros_now is None else max(now, ros_now)
         with self.__time_lock:
+            if self.__last_clock is not None and now < self.__last_clock:
+                self.__noted = None
+                latest = now
+            self.__last_clock = now
             noted = self.__noted
             if noted is not None and latest < noted:
                 latest = noted

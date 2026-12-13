@@ -36,7 +36,7 @@ Sourced from `__init__.py` plus the submodules it re-exports.
 | `ClassRegistry` | class | Lazy `key -> class` registry with `.register(key)` decorator, cached on first `.get(key)` | Kind-based class lookup (e.g. simulator kind to class) |
 | `FactoryRegistry` | class | Like `ClassRegistry` but factory is called fresh on every `.get(key, *args)` | Per-call factory dispatch |
 | `AsyncFactoryRegistry` | class | Async version of `FactoryRegistry`; `.get()` returns an `Awaitable` | Async factory dispatch |
-| `step_socket` | module | `StepSocket(path, step, log_error)` answers each request for n physics steps on a UNIX seqpacket socket with `step(n)`, on the thread of its connection. It replaces a stale socket file, waits up to `TAKEOVER_S` (5 s) for a server that still answers on the path, then takes it over, and `close()` removes the path only while it names its own socket. `socket_path()` is `/tmp/arena-step-<ROS_DOMAIN_ID>.sock`, `enabled()` is false under `ARENA_STEP_LINK=ros` | The step socket of the MuJoCo and flatsim servers |
+| `step_socket` | module | `StepSocket(path, step, log_error)` answers each request for n physics steps on a UNIX seqpacket socket with `step(n)`, on the thread of its connection, and drops a client whose request is not one `REQUEST` record. `OnExecutor(node, step)` is a `step` to serve that runs each request as a guard condition callback on the executor spinning `node`, after the subscriptions ready in the same wait, and fails a waiting request once the node's context shuts down. The socket file is mode 0600. It replaces a stale socket file, waits up to `TAKEOVER_S` (5 s) for a server that still answers on the path, then takes it over, and `close()` ends its accept thread and the connections it accepted and removes the path only while it names its own socket. `serve(path, step, log_error)` gives None with the error logged when the path cannot be served (another user's file, a file that is no socket). `REQUEST` and `REPLY` are the wire structs, `socket_path()` is `/tmp/arena-step-<ROS_DOMAIN_ID>.sock`, `enabled()` is false under `ARENA_STEP_LINK=ros` | The step socket of the MuJoCo and flatsim servers |
 
 ## Mixins and `ArenaMixinNode`
 
@@ -81,7 +81,8 @@ time, under `use_sim_time` never behind the node clock and updated on its
 jumps, so a sim clock timer reads the time that fired it, and never behind a
 noted time). `note_sim_time(now)` advances `.sim_time` to a time reported
 outside `/clock`, such as a step reply, never backwards, and wakes
-`await_sim_time`. A later `/clock` behind it leaves it in place. `.wall_time`
+`await_sim_time`. A later `/clock` behind it leaves it in place, one below the
+previous `/clock` (a restarted server) drops it. `.wall_time`
 (datetime-based wall clock), and `.time` (delegates to the node clock,
 respecting `use_sim_time`). `wall_timer(period, cb)` creates a timer driven by
 the steady wall clock regardless of `use_sim_time`. Every sim clock timer from
