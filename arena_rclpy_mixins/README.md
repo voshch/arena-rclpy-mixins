@@ -154,7 +154,7 @@ executor.
 
 `run_main(node_cls, *args, **kwargs)` calls `asyncio.run(async_main(...))`.
 `async_main` initializes rclpy, creates the executor from `create_executor()`
-(`rclpy.experimental.EventsExecutor`), spins it in a thread-pool worker,
+(`DrainingEventsExecutor` in `events_executor.py`), spins it in a thread-pool worker,
 installs `SIGINT`/`SIGTERM` handlers, calls `node.setup()`, and on shutdown
 awaits `node.teardown()` (5 s timeout), cancels pending tasks, drains launches,
 and calls `rclpy.try_shutdown()`. A node that decides to exit calls
@@ -163,6 +163,14 @@ and calls `rclpy.try_shutdown()`. A node that decides to exit calls
 After a signal or a request, `SIGINT` stays ignored until the process exits.
 A shutdown that has not finished 120 s after it began dumps every thread to
 stderr and exits the process with status 1.
+
+`DrainingEventsExecutor` is rclpy's `EventsExecutor` made safe for entities that go
+away while it spins. rclpy 7.1 crashes when an action client, an action server or a QoS
+event handler is removed with events still queued for it
+([ros2/rclpy#1736](https://github.com/ros2/rclpy/issues/1736)). This executor clears the
+middleware callbacks of a removed waitable, drops what is queued for it and releases it
+after that, so `destroy_*`, `ActionClient.destroy()` and `executor.remove_node()` are
+safe while it spins.
 
 `spin_node(node)` is the simpler sync equivalent for non-async nodes, and
 `spin_node(node, executor=create_executor())` runs one on the events executor.

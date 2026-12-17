@@ -25,7 +25,7 @@ def _spin(executor: rclpy.executors.Executor) -> threading.Thread:
     return thread
 
 
-def test_create_executor_is_events_executor_with_entityless_slot():
+def test_create_executor_is_events_executor_with_a_slot_of_its_own():
     from arena_rclpy_mixins.spin import create_executor
 
     executor = create_executor()

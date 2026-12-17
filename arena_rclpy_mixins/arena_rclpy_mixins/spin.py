@@ -24,9 +24,10 @@ import rclpy.node
 import rclpy.signals
 from rclpy.exceptions import InvalidHandle
 from rclpy.executors import ExternalShutdownException
-from rclpy.experimental import EventsExecutor
 from rclpy.impl.implementation_singleton import rclpy_implementation as _rclpy
 from rclpy.signals import SignalHandlerOptions
+
+from arena_rclpy_mixins.events_executor import DrainingEventsExecutor
 
 if typing.TYPE_CHECKING:
     from arena_rclpy_mixins import ArenaMixinNode
@@ -37,18 +38,9 @@ _TEARDOWN_DEADLINE_S = 120.0
 _CALLBACK_ERROR_REPEAT_S = 1.0
 
 
-class _EntitylessNode:
-    """Executor node slot that owns no entities."""
-
-    subscriptions = timers = clients = services = waitables = guards = ()
-    executor = None
-
-
 def create_executor() -> rclpy.executors.Executor:
-    """EventsExecutor with an entityless node slot."""
-    executor = EventsExecutor()
-    executor.add_node(_EntitylessNode())  # pyright: ignore[reportArgumentType]
-    return executor
+    """EventsExecutor on the default context whose nodes may drop entities while it spins."""
+    return typing.cast(rclpy.executors.Executor, DrainingEventsExecutor(rclpy.get_default_context()))
 
 
 @contextlib.contextmanager
