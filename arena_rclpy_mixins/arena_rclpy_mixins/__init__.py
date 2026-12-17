@@ -32,6 +32,7 @@ _EXPORTS = {
     'run_main': '.spin',
     'spin_context': '.spin',
     'spin_node': '.spin',
+    'spin_nodes': '.spin',
     'start_loop_watchdog': '.spin',
     'Time': '.Time',
     'TimeNode': '.Time',
@@ -99,6 +100,7 @@ if typing.TYPE_CHECKING:
     from .spin import run_main as run_main
     from .spin import spin_context as spin_context
     from .spin import spin_node as spin_node
+    from .spin import spin_nodes as spin_nodes
     from .spin import start_loop_watchdog as start_loop_watchdog
     from .Time import ClockEcho as ClockEcho
     from .Time import Time as Time

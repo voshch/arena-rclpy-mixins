@@ -7,6 +7,7 @@ import asyncio.base_subprocess
 import contextlib
 import errno
 import faulthandler
+import functools
 import gc
 import os
 import signal
@@ -15,7 +16,7 @@ import threading
 import time
 import traceback
 import typing
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 
 import rclpy
 import rclpy.executors
@@ -33,6 +34,7 @@ if typing.TYPE_CHECKING:
 _LOOP_STALL_S = 10.0
 _LOOP_BEAT_S = 1.0
 _TEARDOWN_DEADLINE_S = 120.0
+_CALLBACK_ERROR_REPEAT_S = 1.0
 
 
 class _EntitylessNode:
@@ -122,6 +124,40 @@ def spin_node(node: rclpy.node.Node, *, executor: rclpy.executors.Executor | Non
                 shutdown()
                 executor.remove_node(node)
                 node.destroy_node()
+
+
+def _guarded(node: rclpy.node.Node, callback: Callable[..., typing.Any]) -> Callable[..., typing.Any]:
+    """`callback` with an exception logged on the node instead of raised, a service then answers with its response as it stands."""
+
+    @functools.wraps(callback)
+    def call(*args: object) -> object:
+        try:
+            return callback(*args)
+        except Exception:
+            if not node.context.ok():
+                raise
+            node.get_logger().error(f"exception in a callback:\n{traceback.format_exc()}", throttle_duration_sec=_CALLBACK_ERROR_REPEAT_S)
+            return args[-1] if args else None
+
+    return call
+
+
+def spin_nodes(nodes: Sequence[rclpy.node.Node]) -> None:
+    """Spin several nodes on one events executor until shutdown, an exception in a callback they hold now is logged for its node and the spin goes on."""
+    executor = create_executor()
+    with _shutdown_executor_on_signal(executor) as shutdown, spin_context():
+        try:
+            for node in nodes:
+                for entity in (*node.subscriptions, *node.timers, *node.services):
+                    entity.callback = _guarded(node, entity.callback)
+                executor.add_node(node)
+            executor.spin()
+        finally:
+            with contextlib.suppress(KeyboardInterrupt):
+                shutdown()
+                for node in nodes:
+                    executor.remove_node(node)
+                    node.destroy_node()
 
 
 def _close_subprocess_transports() -> None:

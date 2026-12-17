@@ -169,6 +169,14 @@ stderr and exits the process with status 1.
 On `SIGINT`/`SIGTERM` it shuts the executor down from a helper thread, destroys
 the node, then shuts rclpy down. Its own shutdown and the helper's run one at a
 time. After a signal, `SIGINT` stays ignored.
+`spin_nodes(nodes)` does the same for several nodes on one events executor. An exception in a
+callback of an entity that exists when the spin starts is logged on its node, at most once a
+second, and the spin goes on.
+`node_host.py` is the program around it: its arguments are `<module>:<Class>` targets, each a
+node class that takes no arguments. A target that fails to start is logged and left out, and
+the process exits with status 1 when none started. Parameters and remaps of one node are
+ordinary ROS arguments scoped by its name (`-r <node>:<from>:=<to>`, a params file with a
+`/**/<node>` section).
 `spin_context()` is a context manager that suppresses `KeyboardInterrupt` /
 `ExternalShutdownException` and shuts down the executor and rclpy on exit.
 
