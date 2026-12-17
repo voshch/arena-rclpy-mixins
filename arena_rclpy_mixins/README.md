@@ -170,7 +170,8 @@ event handler is removed with events still queued for it
 ([ros2/rclpy#1736](https://github.com/ros2/rclpy/issues/1736)). This executor clears the
 middleware callbacks of a removed waitable, drops what is queued for it and releases it
 after that, so `destroy_*`, `ActionClient.destroy()` and `executor.remove_node()` are
-safe while it spins.
+safe while it spins. `add_node` and `remove_node` take effect on the executor's own thread,
+so nodes may join and leave from any thread.
 
 `spin_node(node)` is the simpler sync equivalent for non-async nodes, and
 `spin_node(node, executor=create_executor())` runs one on the events executor.

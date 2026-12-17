@@ -70,3 +70,43 @@ def test_an_action_client_works_after_its_node_left_and_rejoined_the_executor():
         client.destroy()
         server_node.destroy_node()
         client_node.destroy_node()
+
+
+def test_nodes_join_and_leave_from_another_thread_while_it_spins():
+    from std_msgs.msg import String
+
+    from arena_rclpy_mixins.spin import create_executor
+
+    executor = create_executor()
+    host = rclpy.create_node("churn_host")
+    publisher = host.create_publisher(String, "churn", 10)
+    executor.add_node(host)
+    errors: list[Exception] = []
+
+    def _spin() -> None:
+        try:
+            executor.spin()
+        except Exception as exc:
+            errors.append(exc)
+
+    spin = threading.Thread(target=_spin, daemon=True)
+    spin.start()
+    try:
+        deadline = time.monotonic() + 5.0
+        round_ = 0
+        while time.monotonic() < deadline and not errors:
+            guest = rclpy.create_node(f"churn_guest_{round_ % 5}")
+            for _ in range(3):
+                guest.create_subscription(String, "churn", lambda _msg: None, 10)
+            guest.create_timer(0.002, lambda: None)
+            executor.add_node(guest)
+            publisher.publish(String(data="churn"))
+            executor.remove_node(guest)
+            guest.destroy_node()
+            round_ += 1
+        assert spin.is_alive(), f"the executor stopped spinning: {errors!r}"
+        assert errors == []
+    finally:
+        executor.shutdown()
+        spin.join(timeout=10.0)
+        host.destroy_node()

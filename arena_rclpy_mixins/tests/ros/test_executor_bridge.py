@@ -25,13 +25,13 @@ def _spin(executor: rclpy.executors.Executor) -> threading.Thread:
     return thread
 
 
-def test_create_executor_is_events_executor_with_a_slot_of_its_own():
+def test_create_executor_is_an_events_executor_that_lists_only_added_nodes():
     from arena_rclpy_mixins.spin import create_executor
 
     executor = create_executor()
     try:
         assert isinstance(executor, _rclpy.EventsExecutor)
-        assert len(executor.get_nodes()) == 1
+        assert executor.get_nodes() == []
     finally:
         executor.shutdown()
 

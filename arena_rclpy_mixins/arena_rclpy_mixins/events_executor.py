@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import ctypes
 import faulthandler
+import functools
 import typing
 import weakref
 
+from rclpy.exceptions import InvalidHandle
 from rclpy.impl.implementation_singleton import rclpy_implementation as _rclpy
 
 if typing.TYPE_CHECKING:
@@ -41,13 +43,14 @@ class _WaitSet(typing.Protocol):
 
 
 class _WaitableSlot:
-    """A waitable as the executor holds it: once retired it gets no new events and ignores the queued ones."""
+    """A waitable as the executor holds it: once retired or destroyed it gets no new events and ignores the queued ones."""
 
     def __init__(self, waitable: rclpy.waitable.Waitable) -> None:
         self._waitable = waitable
         self._entities: list[tuple[str, int]] = []
         self.retired = False
         self.drained = False
+        self._destroyed = False
 
     @property
     def registered(self) -> bool:
@@ -61,8 +64,12 @@ class _WaitableSlot:
                 raise RuntimeError(f"could not clear the callback of a waitable's {kind}: rcl error {code}")
 
     @property
+    def _ignoring(self) -> bool:
+        return self.retired or self._destroyed
+
+    @property
     def _futures(self) -> typing.Sequence[object]:
-        return () if self.retired else self._waitable._futures
+        return () if self._ignoring else self._waitable._futures
 
     def __enter__(self) -> None:
         self._waitable.__enter__()
@@ -79,13 +86,23 @@ class _WaitableSlot:
         self._entities = [(kind, getattr(entities, kind)[i]) for kind in _SET_CALLBACK for i in range(getattr(entities, f"size_of_{kind}"))]
 
     def is_ready(self, wait_set: _WaitSet) -> bool:
-        return self.retired or self._waitable.is_ready(wait_set)
+        if not self._ignoring:
+            try:
+                return self._waitable.is_ready(wait_set)
+            except InvalidHandle:
+                self._destroyed = True
+        return True
 
     def take_data(self) -> object:
-        return None if self.retired else self._waitable.take_data()
+        if not self._ignoring:
+            try:
+                return self._waitable.take_data()
+            except InvalidHandle:
+                self._destroyed = True
+        return None
 
     def execute(self, taken_data: object) -> typing.Coroutine[object, object, None]:
-        return _ignore() if self.retired else self._waitable.execute(taken_data)
+        return _ignore() if self._ignoring else self._waitable.execute(taken_data)
 
 
 async def _ignore() -> None:
@@ -138,13 +155,44 @@ class _WaitablesNode:
         self._slots.clear()
 
 
+class _IdleNode:
+    """Executor node slot that owns no entities."""
+
+    subscriptions = timers = clients = services = waitables = guards = ()
+    executor = None
+
+
 class _NodeView:
-    """A node as the executor sees it, without its waitables."""
+    """A node as the executor sees it, without its waitables and with no entities once removed."""
 
     waitables = ()
 
     def __init__(self, node: rclpy.node.Node) -> None:
         self.node = node
+        self.removed = False
+
+    def _entities(self, kind: str) -> list[typing.Any]:
+        return [] if self.removed else list(getattr(self.node, kind))
+
+    @property
+    def subscriptions(self) -> list[typing.Any]:
+        return self._entities("subscriptions")
+
+    @property
+    def timers(self) -> list[typing.Any]:
+        return self._entities("timers")
+
+    @property
+    def clients(self) -> list[typing.Any]:
+        return self._entities("clients")
+
+    @property
+    def services(self) -> list[typing.Any]:
+        return self._entities("services")
+
+    @property
+    def guards(self) -> list[typing.Any]:
+        return self._entities("guards")
 
     @property
     def executor(self) -> rclpy.executors.Executor | None:
@@ -159,28 +207,33 @@ class _NodeView:
 
 
 class DrainingEventsExecutor(_rclpy.EventsExecutor):
-    """EventsExecutor that releases a removed waitable only after the events queued for it."""
+    """EventsExecutor that releases a removed waitable only after the events queued for it and changes its nodes only on its own thread."""
 
     def __init__(self, context: rclpy.context.Context) -> None:
         super().__init__(context)
         faulthandler.enable()
         self._waitables = _WaitablesNode()
         super().add_node(self._waitables)
+        super().add_node(_IdleNode())
         context.on_shutdown(self.wake)
 
     def add_node(self, node: rclpy.node.Node) -> bool:
         if node in self._waitables.nodes:
             return False
         view = self._waitables.nodes[node] = _NodeView(node)
-        return super().add_node(view)
+        node.executor = self
+        self.create_task(functools.partial(_rclpy.EventsExecutor.add_node, self, view))
+        return True
 
     def remove_node(self, node: rclpy.node.Node) -> None:
         view = self._waitables.nodes.pop(node, None)
         if view is not None:
-            super().remove_node(view)
+            view.removed = True
+            self.wake()
+            self.create_task(functools.partial(_rclpy.EventsExecutor.remove_node, self, view))
 
-    def get_nodes(self) -> list[object]:
-        return [node.node if isinstance(node, _NodeView) else node for node in super().get_nodes()]
+    def get_nodes(self) -> list[rclpy.node.Node]:
+        return list(self._waitables.nodes)
 
     def shutdown(self, timeout_sec: float | None = None) -> bool:
         stopped = super().shutdown(timeout_sec)
