@@ -1,10 +1,12 @@
-"""EventsExecutor that keeps a removed waitable registered until its queued events have run."""
+"""EventsExecutor that keeps a removed waitable registered until its queued events have run and destroys entities only on its own thread."""
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import faulthandler
 import functools
+import threading
 import typing
 import weakref
 
@@ -15,6 +17,7 @@ if typing.TYPE_CHECKING:
     import rclpy.context
     import rclpy.executors
     import rclpy.node
+    import rclpy.task
     import rclpy.waitable
 
 _rcl = ctypes.CDLL("librcl.so")
@@ -207,11 +210,13 @@ class _NodeView:
 
 
 class DrainingEventsExecutor(_rclpy.EventsExecutor):
-    """EventsExecutor that releases a removed waitable only after the events queued for it and changes its nodes only on its own thread."""
+    """EventsExecutor that releases a removed waitable only after the events queued for it and changes its nodes and destroys their entities only on its own thread."""
 
     def __init__(self, context: rclpy.context.Context) -> None:
         super().__init__(context)
         faulthandler.enable()
+        self._spin_lock = threading.RLock()
+        self._spinner: int | None = None
         self._waitables = _WaitablesNode()
         super().add_node(self._waitables)
         super().add_node(_IdleNode())
@@ -234,6 +239,40 @@ class DrainingEventsExecutor(_rclpy.EventsExecutor):
 
     def get_nodes(self) -> list[rclpy.node.Node]:
         return list(self._waitables.nodes)
+
+    def destroy[T](self, destroy: typing.Callable[[], T]) -> T | bool:
+        """Run `destroy` now unless another thread spins this executor, else as a task on that thread, returning True."""
+        with self._spin_lock:
+            if self._spinner is None or self._spinner == threading.get_ident():
+                return destroy()
+        self.create_task(destroy)
+        return True
+
+    @contextlib.contextmanager
+    def _spinning(self) -> typing.Iterator[None]:
+        with self._spin_lock:
+            previous, self._spinner = self._spinner, threading.get_ident()
+        try:
+            yield
+        finally:
+            with self._spin_lock:
+                self._spinner = previous
+
+    def spin(self) -> None:
+        with self._spinning():
+            super().spin()
+
+    def spin_once(self, timeout_sec: float | None = None) -> None:
+        with self._spinning():
+            super().spin_once(timeout_sec)
+
+    def spin_until_future_complete(self, future: rclpy.task.Future, timeout_sec: float | None = None) -> None:
+        with self._spinning():
+            super().spin_until_future_complete(future, timeout_sec)
+
+    def spin_once_until_future_complete(self, future: rclpy.task.Future, timeout_sec: float | None = None) -> None:
+        with self._spinning():
+            super().spin_once_until_future_complete(future, timeout_sec)
 
     def shutdown(self, timeout_sec: float | None = None) -> bool:
         stopped = super().shutdown(timeout_sec)

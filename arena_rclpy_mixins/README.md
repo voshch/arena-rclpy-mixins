@@ -87,13 +87,14 @@ previous `/clock` (a restarted server) drops it. `.wall_time`
 respecting `use_sim_time`). `wall_timer(period, cb)` creates a timer driven by
 the steady wall clock regardless of `use_sim_time`. Every sim clock timer from
 `create_timer` skips a dispatch that leaves its next call more than one period
-away and moves that call back by the period at the next `/clock` message,
-unless the timer was cancelled, retuned or reset since or the clock is a period
-or more past that call: the `EventsExecutor` queues a due timer again on every
-clock jump and timer reset until its dispatch runs, and each extra dispatch
-pushes the timer a period ahead and wedges a lockstep channel it beats. Timers
-on other clocks dispatch as in rclpy. `ClockEcho(node, publisher)` publishes
-through `publisher` and resends its latest message when
+away and, once the dispatches queued with it have run, moves that call back onto
+the timer's grid, unless the timer was cancelled, retuned or reset since, and runs
+the timer once if the call it lost has passed by then: the `EventsExecutor`
+queues a due timer again on every clock jump and timer reset until its dispatch
+runs, and each extra dispatch pushes the timer a period ahead and wedges a
+lockstep channel it beats. Timers on other clocks dispatch as in rclpy.
+`ClockEcho(node, publisher)` publishes through `publisher` and resends its latest
+message when
 `/clock` repeats the time it last saw, at most once per `min_interval_s` (0.25 s)
 of wall time, and drops it when the clock goes back. The `Time` value type supports
 arithmetic, comparison, and round-trips to all ROS time representations.
@@ -171,7 +172,9 @@ event handler is removed with events still queued for it
 middleware callbacks of a removed waitable, drops what is queued for it and releases it
 after that, so `destroy_*`, `ActionClient.destroy()` and `executor.remove_node()` are
 safe while it spins. `add_node` and `remove_node` take effect on the executor's own thread,
-so nodes may join and leave from any thread.
+so nodes may join and leave from any thread. A `TimeNode` it spins on another thread
+hands its `destroy_*` calls and `destroy_node` to that thread, so no entity is destroyed
+while the executor registers it.
 
 `spin_node(node)` is the simpler sync equivalent for non-async nodes, and
 `spin_node(node, executor=create_executor())` runs one on the events executor.

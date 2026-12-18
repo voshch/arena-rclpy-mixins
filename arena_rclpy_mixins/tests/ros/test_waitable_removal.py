@@ -110,3 +110,46 @@ def test_nodes_join_and_leave_from_another_thread_while_it_spins():
         executor.shutdown()
         spin.join(timeout=10.0)
         host.destroy_node()
+
+
+def test_a_destroy_from_another_thread_waits_for_the_spinning_executor_thread():
+    from std_msgs.msg import String
+
+    from arena_rclpy_mixins.spin import create_executor
+    from arena_rclpy_mixins.Time import TimeNode
+
+    executor = create_executor()
+    node = TimeNode("destroy_handoff")
+    blocker = node.create_publisher(String, "destroy_handoff_block", 10)
+    entered, release = threading.Event(), threading.Event()
+
+    def _block(_msg: String) -> None:
+        entered.set()
+        release.wait(10.0)
+
+    node.create_subscription(String, "destroy_handoff_block", _block, 10)
+    leaving = node.create_subscription(String, "destroy_handoff_leave", lambda _msg: None, 10)
+    executor.add_node(node)
+    spin = threading.Thread(target=executor.spin, daemon=True)
+    spin.start()
+    try:
+        deadline = time.monotonic() + 10.0
+        while not entered.is_set():
+            assert time.monotonic() < deadline, "the executor never ran the blocking callback"
+            blocker.publish(String(data="block"))
+            entered.wait(0.05)
+        assert node.destroy_subscription(leaving)
+        assert leaving in node.subscriptions, "the subscription was destroyed off the executor thread"
+        with leaving.handle:
+            pass
+        release.set()
+        deadline = time.monotonic() + 10.0
+        while leaving in node.subscriptions:
+            assert time.monotonic() < deadline, "the executor thread never destroyed the subscription"
+            time.sleep(0.01)
+        assert spin.is_alive()
+    finally:
+        release.set()
+        executor.shutdown()
+        spin.join(timeout=10.0)
+        node.destroy_node()

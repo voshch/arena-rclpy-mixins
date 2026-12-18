@@ -11,16 +11,22 @@ import typing
 import attrs
 import builtin_interfaces.msg
 import rclpy.callback_groups
+import rclpy.client
 import rclpy.clock
 import rclpy.duration
+import rclpy.guard_condition
 import rclpy.node
 import rclpy.publisher
 import rclpy.qos
+import rclpy.service
+import rclpy.subscription
 import rclpy.time
 import rclpy.timer
 import rosgraph_msgs.msg
 from rclpy.exceptions import InvalidHandle
 from typing_extensions import Self
+
+from arena_rclpy_mixins.events_executor import DrainingEventsExecutor
 
 T = typing.TypeVar('T')
 
@@ -199,6 +205,7 @@ class TimeNode(rclpy.node.Node):
         self.__clock_listeners: list[typing.Callable[[Time], None]] = []
         self.__clock_lock = threading.Lock()
         self.__owed: dict[rclpy.timer.Timer, tuple[int, int, int]] = {}
+        self.__settling = False
         self.__clock_jump = self.get_clock().create_jump_callback(
             rclpy.clock.JumpThreshold(min_forward=rclpy.duration.Duration(nanoseconds=1), min_backward=rclpy.duration.Duration(nanoseconds=-1), on_clock_change=False),
             post_callback=self.__on_clock_jump,
@@ -220,22 +227,31 @@ class TimeNode(rclpy.node.Node):
                 noted = self.__noted
                 self.__sim_time = noted if noted is not None and now < noted else now
 
-    def __settle_owed(self) -> None:
-        """Moves each timer a repeated dispatch pushed back onto its grid, unless it was cancelled, retuned or reset since or the clock is a period or more past that call."""
+    async def __settle_owed(self) -> None:
+        """Moves each timer a repeated dispatch pushed back onto its grid, unless it was cancelled, retuned or reset since, and runs once one whose grid call has passed."""
         with self.__clock_lock:
             owed, self.__owed = self.__owed, {}
+            self.__settling = False
         now = self.__ros_time()
         if now is None:
             return
         now_ns = now.to_nanoseconds()
+        late: list[rclpy.timer.Timer] = []
         for timer, (target_ns, period_ns, pushed_ns) in owed.items():
             with contextlib.suppress(InvalidHandle):
                 until = timer.time_until_next_call()
-                if until is None or timer.is_canceled() or timer.timer_period_ns != period_ns or now_ns + until != pushed_ns or now_ns - target_ns >= period_ns:
+                if until is None or timer.is_canceled() or timer.timer_period_ns != period_ns or now_ns + until != pushed_ns:
                     continue
-                timer.timer_period_ns = target_ns - now_ns
+                due_ns = target_ns if target_ns > now_ns else target_ns + ((now_ns - target_ns) // period_ns + 1) * period_ns
+                timer.timer_period_ns = due_ns - now_ns
                 timer.reset()
                 timer.timer_period_ns = period_ns
+                if due_ns != target_ns:
+                    late.append(timer)
+        for timer in late:
+            result = timer.callback()
+            if inspect.isawaitable(result):
+                await result
 
     def __clock_callback(self, msg: rosgraph_msgs.msg.Clock):
         """Callback for /clock topic to update node clock when using simulated time.
@@ -257,7 +273,6 @@ class TimeNode(rclpy.node.Node):
             else:
                 self.__noted = None
             self.__sim_time = latest
-        self.__settle_owed()
         with self.__clock_lock:
             listeners = list(self.__clock_listeners)
             waiters, self.__clock_waiters = self.__clock_waiters, []
@@ -437,7 +452,7 @@ class TimeNode(rclpy.node.Node):
         clock: rclpy.clock.Clock | None = None,
         autostart: bool = True,
     ) -> rclpy.timer.Timer:
-        """Timer that under sim time skips a repeated dispatch, one leaving its next call more than a period away, and moves that call back by the period at the next /clock message."""
+        """Timer that under sim time skips a repeated dispatch, one leaving its next call more than a period away, and moves that call back onto its grid once the queued dispatches have run."""
         timer: rclpy.timer.Timer
 
         def _due() -> bool:
@@ -452,9 +467,15 @@ class TimeNode(rclpy.node.Node):
             if now is None:
                 return True
             pushed = now.to_nanoseconds() + until
+            executor = self.executor
             with self.__clock_lock:
-                target = self.__owed[timer][0] if timer in self.__owed else pushed - period
+                owed = self.__owed.get(timer)
+                target = owed[0] if owed is not None and owed[2] == pushed - period else pushed - period
                 self.__owed[timer] = (target, period, pushed)
+                settle = executor is not None and not self.__settling
+                self.__settling = self.__settling or settle
+            if settle and executor is not None:
+                executor.create_task(self.__settle_owed)
             return False
 
         if inspect.iscoroutinefunction(callback):
@@ -472,10 +493,34 @@ class TimeNode(rclpy.node.Node):
         timer = super().create_timer(timer_period_sec, guarded, callback_group=callback_group, clock=clock, autostart=autostart)
         return timer
 
+    def __destroy[T](self, destroy: typing.Callable[[], T]) -> T | bool:
+        executor = self.executor
+        if isinstance(executor, DrainingEventsExecutor):
+            return executor.destroy(destroy)
+        return destroy()
+
+    def destroy_publisher(self, publisher: rclpy.publisher.Publisher) -> bool:
+        return self.__destroy(functools.partial(super().destroy_publisher, publisher))
+
+    def destroy_subscription(self, subscription: rclpy.subscription.Subscription) -> bool:
+        return self.__destroy(functools.partial(super().destroy_subscription, subscription))
+
+    def destroy_client(self, client: rclpy.client.Client) -> bool:
+        return self.__destroy(functools.partial(super().destroy_client, client))
+
+    def destroy_service(self, service: rclpy.service.Service) -> bool:
+        return self.__destroy(functools.partial(super().destroy_service, service))
+
     def destroy_timer(self, timer: rclpy.timer.Timer) -> bool:
         with self.__clock_lock:
             self.__owed.pop(timer, None)
-        return super().destroy_timer(timer)
+        return self.__destroy(functools.partial(super().destroy_timer, timer))
+
+    def destroy_guard_condition(self, guard: rclpy.guard_condition.GuardCondition) -> bool:
+        return self.__destroy(functools.partial(super().destroy_guard_condition, guard))
+
+    def destroy_node(self) -> None:
+        self.__destroy(super().destroy_node)
 
     def wall_timer(
         self,

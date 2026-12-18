@@ -142,7 +142,7 @@ def test_service_keeps_answering_while_a_sim_clock_timer_outruns_its_period() ->
         node.destroy_node()
 
 
-@pytest.mark.parametrize("action", ["none", "cancel", "retune", "reset", "destroy", "late"])
+@pytest.mark.parametrize("action", ["none", "cancel", "retune", "reset", "destroy", "late", "pushed_twice_and_late"])
 def test_skipped_dispatch_is_moved_back_only_while_the_caller_left_the_timer_alone(action: str) -> None:
     from arena_rclpy_mixins.Time import Time, TimeNode
 
@@ -173,6 +173,12 @@ def test_skipped_dispatch_is_moved_back_only_while_the_caller_left_the_timer_alo
             timer.timer_period_ns = 2 * PERIOD_NS
         elif action == "reset":
             timer.reset()
+        elif action == "pushed_twice_and_late":
+            timer.timer_period_ns = 4 * PERIOD_NS
+            timer.reset()
+            timer.timer_period_ns = PERIOD_NS
+            timer.callback()
+            assert beats == [], "a dispatch four periods early ran the callback"
         elif action == "destroy":
             node.destroy_timer(timer)
             destroyed = weakref.ref(timer)
@@ -180,15 +186,18 @@ def test_skipped_dispatch_is_moved_back_only_while_the_caller_left_the_timer_alo
             gc.collect()
             assert destroyed() is None, "the node kept a destroyed timer alive"
             return
-        if action == "late":
-            _advance(start + 2 * PERIOD_NS + PERIOD_NS // 2)
+        late_ns = {"late": start + 2 * PERIOD_NS + PERIOD_NS // 2, "pushed_twice_and_late": start + 3 * PERIOD_NS + PERIOD_NS // 2}.get(action)
+        if late_ns is not None:
+            _advance(late_ns)
             deadline = time.monotonic() + 10.0
             while not beats:
                 assert time.monotonic() < deadline, "the tick the repeated dispatch took never fired"
                 rclpy.spin_once(node, timeout_sec=0.02)
-            assert beats == [start + 2 * PERIOD_NS + PERIOD_NS // 2]
+            assert beats == [late_ns]
         else:
             _advance(start + STEP_NS)
+        for _ in range(5):
+            rclpy.spin_once(node, timeout_sec=0.02)
 
         def _next_call() -> int:
             return node.get_clock().now().nanoseconds + (timer.time_until_next_call() or 0)
@@ -204,6 +213,8 @@ def test_skipped_dispatch_is_moved_back_only_while_the_caller_left_the_timer_alo
             assert _next_call() == start + PERIOD_NS
         elif action == "late":
             assert _next_call() == start + 3 * PERIOD_NS
+        elif action == "pushed_twice_and_late":
+            assert _next_call() == start + 4 * PERIOD_NS
     finally:
         driver.destroy_node()
         node.destroy_node()
