@@ -173,8 +173,9 @@ middleware callbacks of a removed waitable, drops what is queued for it and rele
 after that, so `destroy_*`, `ActionClient.destroy()` and `executor.remove_node()` are
 safe while it spins. `add_node` and `remove_node` take effect on the executor's own thread,
 so nodes may join and leave from any thread. A `TimeNode` it spins on another thread
-hands its `destroy_*` calls and `destroy_node` to that thread, so no entity is destroyed
-while the executor registers it.
+runs its `destroy_*` calls and `destroy_node` on that thread and waits for them, so no
+entity is destroyed while the executor registers it. A call that thread does not take up
+within a second runs on the caller's thread.
 
 `spin_node(node)` is the simpler sync equivalent for non-async nodes, and
 `spin_node(node, executor=create_executor())` runs one on the events executor.

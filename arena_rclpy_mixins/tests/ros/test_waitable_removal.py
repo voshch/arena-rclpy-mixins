@@ -112,7 +112,7 @@ def test_nodes_join_and_leave_from_another_thread_while_it_spins():
         host.destroy_node()
 
 
-def test_a_destroy_from_another_thread_waits_for_the_spinning_executor_thread():
+def test_a_destroy_from_another_thread_is_done_when_it_returns_also_while_the_executor_is_busy():
     from std_msgs.msg import String
 
     from arena_rclpy_mixins.spin import create_executor
@@ -128,25 +128,22 @@ def test_a_destroy_from_another_thread_waits_for_the_spinning_executor_thread():
         release.wait(10.0)
 
     node.create_subscription(String, "destroy_handoff_block", _block, 10)
-    leaving = node.create_subscription(String, "destroy_handoff_leave", lambda _msg: None, 10)
+    free = node.create_subscription(String, "destroy_handoff_free", lambda _msg: None, 10)
+    busy = node.create_subscription(String, "destroy_handoff_busy", lambda _msg: None, 10)
     executor.add_node(node)
     spin = threading.Thread(target=executor.spin, daemon=True)
     spin.start()
     try:
+        assert node.destroy_subscription(free)
+        assert free not in node.subscriptions, "the destroy returned before it ran"
         deadline = time.monotonic() + 10.0
         while not entered.is_set():
             assert time.monotonic() < deadline, "the executor never ran the blocking callback"
             blocker.publish(String(data="block"))
             entered.wait(0.05)
-        assert node.destroy_subscription(leaving)
-        assert leaving in node.subscriptions, "the subscription was destroyed off the executor thread"
-        with leaving.handle:
-            pass
+        assert node.destroy_subscription(busy)
+        assert busy not in node.subscriptions, "the destroy returned before it ran"
         release.set()
-        deadline = time.monotonic() + 10.0
-        while leaving in node.subscriptions:
-            assert time.monotonic() < deadline, "the executor thread never destroyed the subscription"
-            time.sleep(0.01)
         assert spin.is_alive()
     finally:
         release.set()

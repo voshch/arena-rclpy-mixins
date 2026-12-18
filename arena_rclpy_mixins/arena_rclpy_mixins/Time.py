@@ -493,7 +493,7 @@ class TimeNode(rclpy.node.Node):
         timer = super().create_timer(timer_period_sec, guarded, callback_group=callback_group, clock=clock, autostart=autostart)
         return timer
 
-    def __destroy[T](self, destroy: typing.Callable[[], T]) -> T | bool:
+    def __destroy[T](self, destroy: typing.Callable[[], T]) -> T:
         executor = self.executor
         if isinstance(executor, DrainingEventsExecutor):
             return executor.destroy(destroy)

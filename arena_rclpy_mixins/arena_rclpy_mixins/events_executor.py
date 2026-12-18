@@ -20,6 +20,7 @@ if typing.TYPE_CHECKING:
     import rclpy.task
     import rclpy.waitable
 
+_DESTROY_WAIT_S = 1.0
 _rcl = ctypes.CDLL("librcl.so")
 _SET_CALLBACK = {
     "subscriptions": _rcl.rcl_subscription_set_on_new_message_callback,
@@ -240,13 +241,33 @@ class DrainingEventsExecutor(_rclpy.EventsExecutor):
     def get_nodes(self) -> list[rclpy.node.Node]:
         return list(self._waitables.nodes)
 
-    def destroy[T](self, destroy: typing.Callable[[], T]) -> T | bool:
-        """Run `destroy` now unless another thread spins this executor, else as a task on that thread, returning True."""
+    def destroy[T](self, destroy: typing.Callable[[], T]) -> T:
+        """Run `destroy` on the thread that spins this executor and wait for it, or on this thread if none does or it does not get to it within a second."""
         with self._spin_lock:
             if self._spinner is None or self._spinner == threading.get_ident():
                 return destroy()
-        self.create_task(destroy)
-        return True
+        claim = threading.Lock()
+        done = threading.Event()
+        outcome: list[T] = []
+        failure: list[BaseException] = []
+
+        def _run() -> None:
+            if not claim.acquire(blocking=False):
+                return
+            try:
+                outcome.append(destroy())
+            except BaseException as exc:
+                failure.append(exc)
+            finally:
+                done.set()
+
+        self.create_task(_run)
+        if not done.wait(_DESTROY_WAIT_S) and claim.acquire(blocking=False):
+            return destroy()
+        done.wait()
+        if failure:
+            raise failure[0]
+        return outcome[0]
 
     @contextlib.contextmanager
     def _spinning(self) -> typing.Iterator[None]:
