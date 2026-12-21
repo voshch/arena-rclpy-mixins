@@ -34,6 +34,7 @@ _EXPORTS = {
     'spin_node': '.spin',
     'spin_nodes': '.spin',
     'start_loop_watchdog': '.spin',
+    'RateTick': '.Time',
     'Time': '.Time',
     'TimeNode': '.Time',
     'YAMLReplacer': '.yaml_replace',
@@ -103,6 +104,7 @@ if typing.TYPE_CHECKING:
     from .spin import spin_nodes as spin_nodes
     from .spin import start_loop_watchdog as start_loop_watchdog
     from .Time import ClockEcho as ClockEcho
+    from .Time import RateTick as RateTick
     from .Time import Time as Time
     from .Time import TimeNode as TimeNode
     from .yaml_replace import YAMLReplacer as YAMLReplacer

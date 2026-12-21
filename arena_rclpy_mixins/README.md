@@ -22,6 +22,7 @@ Sourced from `__init__.py` plus the submodules it re-exports.
 | `ServiceNamespace` | mixin | `service_namespace(*parts)`: node-FQN-prefixed `Namespace` | Correct service/topic prefixing (rclpy ignores node namespace for services) |
 | `TimeNode` | mixin | `.sim_time`, `.note_sim_time()`, `.wall_time`, `.time`, `.wall_clock`, `.create_timer()`, `.wall_timer()`, `.on_clock()`, `.on_step()`, `.sim_time_rate()` | Any node that needs clock utilities |
 | `ClockEcho` | class | `publish(msg)`, `close()`: resends the latest message on a repeated `/clock` | Lockstep beats that must answer the scheduler's repeated clock |
+| `RateTick` | class | A `float` of seconds since the previous firing of `.sim_time_rate()`, with `.at`, the sim time it was due. The rate fires on a fixed grid, once for each interval a clock step passed (up to 5, `catch_up=False` fires once at the last) | Sim-time loops that integrate a step or stamp their output |
 | `Time` | class | Arithmetic, comparable, converts between `rclpy.time.Time`, `builtin_interfaces.msg.Time`, `rosgraph_msgs.msg.Clock`, and `float` | Time math without rclpy churn |
 | `AsyncNode` | class | `await_ros()`, `loop_future()`, `wait_for()`, `sync_wrap()`, `ros_callback()`, `create_client_wrapper()`, `create_action_client_wrapper()`, `do_launch()` | Nodes mixing async and sync code |
 | `ClientWrapper` | class | Async `call_timeout()` / sync `call_timeout_sync()` around a service client, bounded `call_forever()`, `prime()` answering a caller's harmless probe before the first call | Service calls with timeout logging |

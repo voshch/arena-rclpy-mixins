@@ -58,7 +58,7 @@ _STEPS_QOS = rclpy.qos.QoSProfile(
 )
 
 _NANOSECONDS_PER_SECOND = 10**9
-_RATE_EPS_S = 1e-6
+_RATE_CATCH_UP_MAX = 5
 
 
 @functools.total_ordering
@@ -190,6 +190,17 @@ class Time:
 def _resolve(future: asyncio.Future[None]) -> None:
     if not future.done():
         future.set_result(None)
+
+
+class RateTick(float):
+    """Seconds since the previous firing of a sim-time rate, with `at`, the sim time it was due."""
+
+    at: Time
+
+    def __new__(cls, dt: float, at: Time) -> Self:
+        tick = super().__new__(cls, dt)
+        tick.at = at
+        return tick
 
 
 class TimeNode(rclpy.node.Node):
@@ -570,47 +581,62 @@ class TimeNode(rclpy.node.Node):
         )
 
     @contextlib.contextmanager
-    def sim_time_rate(self, rate: float, lifetime: float | None = None) -> typing.Generator[tuple[asyncio.Event, asyncio.Queue[float]], None, None]:
+    def sim_time_rate(self, rate: float, lifetime: float | None = None, *, catch_up: bool = True) -> typing.Generator[tuple[asyncio.Event, asyncio.Queue[RateTick]], None, None]:
         """Context manager to perform a task at a given simulated time rate.
 
         Usage:
             ```
             with node.sim_time_rate(10.0) as (done, rate):
                 while not done.is_set():
-                    dt = await rate.get()
-                    # do something
+                    tick = await rate.get()
+                    # do something at tick.at, tick seconds after the previous one
             ```
 
         Can be canceled by setting the `done` event or exiting the context.
 
         Args:
-            rate (float): Rate in Hz to perform the task.
+            rate (float): Rate in Hz, due on a grid anchored at entry.
             lifetime (float | None): Optional lifetime in seconds for the rate context.
+            catch_up (bool): A clock step past several grid times fires once for each, up to `_RATE_CATCH_UP_MAX`. Off, it fires once at the last one.
 
         Yields:
-            asyncio.Queue: Queue that yields the time delta in seconds at each rate interval.
+            asyncio.Queue: Queue of `RateTick`s, the first at entry.
         """
-        interval = 1.0 / rate
-        last_time = self.sim_time
-        finish_time = last_time + Time.from_float(lifetime) if lifetime is not None else None
+        interval_ns = round(_NANOSECONDS_PER_SECOND / rate)
+        due_ns = self.sim_time.to_nanoseconds()
+        finish_time = self.sim_time + Time.from_float(lifetime) if lifetime is not None else None
         loop = asyncio.get_running_loop()
 
         done = asyncio.Event()
-        events: asyncio.Queue[float] = asyncio.Queue()
+        events: asyncio.Queue[RateTick] = asyncio.Queue()
+
+        def _put(dt_ns: int, at_ns: int) -> None:
+            loop.call_soon_threadsafe(events.put_nowait, RateTick(dt_ns / _NANOSECONDS_PER_SECOND, Time.from_nanoseconds(at_ns)))
 
         def _on_clock(now: Time) -> None:
-            nonlocal last_time
+            nonlocal due_ns
             if done.is_set():
                 return
-            if is_put := (dt := (now - last_time).to_seconds()) >= interval - _RATE_EPS_S:
-                last_time = now
-                loop.call_soon_threadsafe(events.put_nowait, dt)
+            now_ns = now.to_nanoseconds()
+            passed = (now_ns - due_ns) // interval_ns
+            if now_ns < due_ns - interval_ns or (catch_up and passed > _RATE_CATCH_UP_MAX):
+                _put(max(now_ns - due_ns, 0), now_ns)
+                due_ns = now_ns
+                fired = True
+            elif fired := passed > 0:
+                if catch_up:
+                    for _ in range(passed):
+                        due_ns += interval_ns
+                        _put(interval_ns, due_ns)
+                else:
+                    _put(passed * interval_ns, due_ns + passed * interval_ns)
+                    due_ns += passed * interval_ns
             if finish_time is not None and now >= finish_time:
                 loop.call_soon_threadsafe(done.set)
-                if not is_put:
-                    loop.call_soon_threadsafe(events.put_nowait, dt)
+                if not fired:
+                    _put(max(now_ns - due_ns, 0), now_ns)
 
-        events.put_nowait(0.0)
+        events.put_nowait(RateTick(0.0, Time.from_nanoseconds(due_ns)))
         remove = self.on_step(_on_clock)
         try:
             yield done, events
