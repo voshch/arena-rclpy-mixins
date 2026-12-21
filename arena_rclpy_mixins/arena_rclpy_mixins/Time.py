@@ -50,6 +50,13 @@ _CLOCK_QOS = rclpy.qos.QoSProfile(
     history=rclpy.qos.HistoryPolicy.KEEP_LAST,
 )
 
+_STEPS_QOS = rclpy.qos.QoSProfile(
+    depth=100,
+    reliability=rclpy.qos.ReliabilityPolicy.BEST_EFFORT,
+    durability=rclpy.qos.DurabilityPolicy.VOLATILE,
+    history=rclpy.qos.HistoryPolicy.KEEP_LAST,
+)
+
 _NANOSECONDS_PER_SECOND = 10**9
 _RATE_EPS_S = 1e-6
 
@@ -203,6 +210,8 @@ class TimeNode(rclpy.node.Node):
         self.__wall_clock: rclpy.clock.Clock | None = None
         self.__clock_waiters: list[tuple[asyncio.AbstractEventLoop, asyncio.Future[None]]] = []
         self.__clock_listeners: list[typing.Callable[[Time], None]] = []
+        self.__step_subscriber: rclpy.subscription.Subscription | None = None
+        self.__step_listeners: list[typing.Callable[[Time], None]] = []
         self.__clock_lock = threading.Lock()
         self.__owed: dict[rclpy.timer.Timer, tuple[int, int, int]] = {}
         self.__settling = False
@@ -294,7 +303,7 @@ class TimeNode(rclpy.node.Node):
             loop.call_soon_threadsafe(_resolve, future)
 
     def on_clock(self, callback: typing.Callable[[Time], None]) -> typing.Callable[[], None]:
-        """Call `callback` with the time of every /clock message, after `sim_time` holds it. Returns the removal."""
+        """Call `callback` with each /clock time `sim_time` takes, only the newest of a burst. Returns the removal."""
         with self.__clock_lock:
             self.__clock_listeners.append(callback)
 
@@ -303,6 +312,29 @@ class TimeNode(rclpy.node.Node):
                 self.__clock_listeners.remove(callback)
 
         return remove
+
+    def on_step(self, callback: typing.Callable[[Time], None]) -> typing.Callable[[], None]:
+        """Call `callback` with the time of every /clock message, each one of a burst too, after `sim_time` reached it. Returns the removal."""
+        with self.__clock_lock:
+            self.__step_listeners.append(callback)
+            subscribe = self.__step_subscriber is None and len(self.__step_listeners) == 1
+        if subscribe:
+            self.__step_subscriber = self.create_subscription(rosgraph_msgs.msg.Clock, '/clock', self.__step_callback, _STEPS_QOS)
+
+        def remove() -> None:
+            with self.__clock_lock:
+                self.__step_listeners.remove(callback)
+
+        return remove
+
+    def __step_callback(self, msg: rosgraph_msgs.msg.Clock) -> None:
+        now = Time.from_rosgraph_msg(msg)
+        with self.__time_lock:
+            self.__sim_time = max(self.__sim_time, now)
+        with self.__clock_lock:
+            listeners = list(self.__step_listeners)
+        for listener in listeners:
+            listener(now)
 
     def next_clock(self) -> asyncio.Future[None]:
         """Future resolved by the next /clock message."""
@@ -579,7 +611,7 @@ class TimeNode(rclpy.node.Node):
                     loop.call_soon_threadsafe(events.put_nowait, dt)
 
         events.put_nowait(0.0)
-        remove = self.on_clock(_on_clock)
+        remove = self.on_step(_on_clock)
         try:
             yield done, events
         finally:
