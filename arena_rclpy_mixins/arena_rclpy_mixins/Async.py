@@ -113,7 +113,11 @@ class AsyncLaunchManager:
                 ]
             )
         )
+        loop = asyncio.get_running_loop()
+        exception_handler = loop.get_exception_handler()
         task = asyncio.create_task(ls.run_async())
+        await asyncio.sleep(0)
+        loop.set_exception_handler(exception_handler)
         handle = LaunchHandle(ls, task)
         self.active_launches.add(handle)
         task.add_done_callback(lambda _: self.active_launches.discard(handle))
