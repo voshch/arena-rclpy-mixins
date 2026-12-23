@@ -419,6 +419,15 @@ ActionT = typing.TypeVar('ActionT')
 ResultT = typing_extensions.TypeVar('ResultT', default=typing.Any)
 
 
+def _cancel_late_goal(send_future: rclpy.task.Future) -> None:
+    """Cancel a goal the server accepts after its sender stopped waiting."""
+    if send_future.cancelled() or send_future.exception() is not None:
+        return
+    goal_handle = send_future.result()
+    if goal_handle is not None and goal_handle.accepted:
+        goal_handle.cancel_goal_async()
+
+
 class ActionClientWrapper(typing.Generic[ActionT, ResultT]):
     """Async wrapper around rclpy.action.ActionClient."""
 
@@ -438,7 +447,11 @@ class ActionClientWrapper(typing.Generic[ActionT, ResultT]):
         feedback_callback: typing.Callable[[typing.Any], None] | None = None,
     ) -> rclpy.action.client.ClientGoalHandle:
         send_future = self._client.send_goal_async(goal, feedback_callback=feedback_callback)
-        goal_handle = await self._node.await_ros(send_future)
+        try:
+            goal_handle = await self._node.await_ros(send_future)
+        except BaseException:
+            send_future.add_done_callback(_cancel_late_goal)
+            raise
         if not goal_handle.accepted:
             raise RuntimeError(f"goal was rejected by action server {self._client._action_name!r}")
         return goal_handle
