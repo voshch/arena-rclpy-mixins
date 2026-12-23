@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import pathlib
+import subprocess
 import sys
 import time
 import traceback
@@ -73,6 +75,28 @@ class Requester(ArenaMixinNode):
 
     async def teardown(self) -> None:
         print("TEARDOWN", flush=True)
+
+
+_IGNORE_SIGNALS = "import os, pathlib, signal, sys, time; signal.signal(signal.SIGINT, signal.SIG_IGN); signal.signal(signal.SIGTERM, signal.SIG_IGN); pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(120)"
+
+
+class StubbornChildren(ArenaMixinNode):
+    """Launches a process that ignores SIGINT and SIGTERM, and starts one in its own session that no signal reaches."""
+
+    def __init__(self, name: str, out: pathlib.Path) -> None:
+        super().__init__(name)
+        self._out = out
+
+    async def setup(self) -> None:
+        import launch
+
+        launched = self._out / "launched"
+        await self.do_launch_tracked(launch.LaunchDescription([launch.actions.ExecuteProcess(cmd=[sys.executable, "-c", _IGNORE_SIGNALS, str(launched)])]))
+        self._loner = subprocess.Popen(["sleep", "120"], start_new_session=True)
+        (self._out / "loner").write_text(str(self._loner.pid))
+        while not launched.exists():
+            await asyncio.sleep(0.05)
+        print("READY", flush=True)
 
 
 class Stall(ArenaMixinNode):
@@ -192,6 +216,8 @@ def main() -> None:
         _FINALIZER = SlowFinalizer()
     elif mode == "async_request":
         Requester.run_main("teardown_request")
+    elif mode == "async_stubborn_children":
+        StubbornChildren.run_main("teardown_stubborn", pathlib.Path(sys.argv[2]))
     elif mode == "async_stall":
         Stall.run_main("teardown_stall")
     elif mode == "watchdog_deadline":

@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, TypedDict
 import rclpy
 import rclpy.node
 
+from . import stop_budget
 from .Async import AsyncNode
 from .LifecycleClient import AsyncLifecycleClient, LifecycleClient
 from .ROSParamServer import ROSParamServer
@@ -30,6 +31,8 @@ class ArenaMixinNode(ROSParamServer, LifecycleClient, AsyncLifecycleClient, Serv
     """Megaclass composing every arena_rclpy_mixins mixin onto rclpy.node.Node."""
 
     _shutdown_requester: Callable[[str], None] | None = None
+    stopping: bool = False
+    TEARDOWN_TIMEOUT_S: float = stop_budget.TEARDOWN_TIMEOUT_S
 
     async def setup(self) -> None:
         """Called by `async_main` once the node is constructed and the executor is spinning.

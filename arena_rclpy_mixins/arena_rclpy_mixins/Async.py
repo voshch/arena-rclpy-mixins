@@ -19,6 +19,7 @@ import rclpy.qos
 import rclpy.task
 import typing_extensions
 
+from arena_rclpy_mixins.stop_budget import LAUNCH_SIGKILL_S, LAUNCH_SIGTERM_S
 from arena_rclpy_mixins.Time import TimeNode
 
 if typing.TYPE_CHECKING:
@@ -103,7 +104,15 @@ class AsyncLaunchManager:
     async def launch_description(self, description: launch.LaunchDescription) -> LaunchHandle:
         ls = launch.LaunchService(noninteractive=True)
         IsolatedEnvironmentContext.adopt(ls.context)
-        ls.include_launch_description(description)
+        ls.include_launch_description(
+            launch.LaunchDescription(
+                [
+                    launch.actions.SetLaunchConfiguration('sigterm_timeout', str(LAUNCH_SIGTERM_S)),
+                    launch.actions.SetLaunchConfiguration('sigkill_timeout', str(LAUNCH_SIGKILL_S)),
+                    description,
+                ]
+            )
+        )
         task = asyncio.create_task(ls.run_async())
         handle = LaunchHandle(ls, task)
         self.active_launches.add(handle)

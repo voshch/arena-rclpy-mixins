@@ -28,6 +28,7 @@ from rclpy.impl.implementation_singleton import rclpy_implementation as _rclpy
 from rclpy.signals import SignalHandlerOptions
 
 from arena_rclpy_mixins.events_executor import DrainingEventsExecutor
+from arena_rclpy_mixins.stop_budget import CANCEL_S, LAUNCH_STOP_S
 
 if typing.TYPE_CHECKING:
     from arena_rclpy_mixins import ArenaMixinNode
@@ -160,6 +161,49 @@ def _close_subprocess_transports() -> None:
                 obj.close()
 
 
+def _descendants(root: int) -> list[int]:
+    """Pids of the live, non-zombie descendants of `root`, read from /proc."""
+    children: dict[int, list[int]] = {}
+    for entry in os.scandir("/proc"):
+        if not entry.name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry.name}/stat", "rb") as f:
+                fields = f.read().rsplit(b")", 1)[1].split()
+        except OSError:
+            continue
+        if fields[0] != b"Z":
+            children.setdefault(int(fields[1]), []).append(int(entry.name))
+    found: list[int] = []
+    todo = [root]
+    while todo:
+        for child in children.get(todo.pop(), ()):
+            found.append(child)
+            todo.append(child)
+    return found
+
+
+def _kill_leftovers(node: ArenaMixinNode) -> None:
+    """SIGKILL every process this one still has below it, and the process groups those lead, naming them in one log line."""
+    pids = _descendants(os.getpid())
+    if not pids:
+        return
+    own_group = os.getpgrp()
+    killed = []
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/comm") as f:
+                name = f.read().strip()
+            if os.getpgid(pid) == pid != own_group:
+                os.killpg(pid, signal.SIGKILL)
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            continue
+        killed.append(f"{name}[{pid}]")
+    if killed:
+        node.get_logger().warning(f"killed {len(killed)} process(es) left after the launches stopped: {', '.join(killed)}")
+
+
 def _suppress_shutdown_noise(loop: asyncio.AbstractEventLoop, context: dict) -> None:
     exc = context.get("exception")
     if isinstance(exc, asyncio.InvalidStateError):
@@ -284,25 +328,29 @@ async def async_main(
         teardown_deadline.start()
         node.get_logger().info(f"{cause}, tearing down")
         try:
-            await asyncio.wait_for(node.teardown(), timeout=5.0)
+            await asyncio.wait_for(node.teardown(), timeout=node.TEARDOWN_TIMEOUT_S)
         except Exception as e:
             node.get_logger().warning(f"teardown raised: {e!r}")
         app_task.cancel()
 
+    def _begin_shutdown(cause: str) -> None:
+        node.stopping = True
+        loop.create_task(_graceful_shutdown(cause))
+
     def _c_sig_handler(signum: int, _frame: object) -> None:
+        node.stopping = True
         cause = f"received {signal.Signals(signum).name}"
-        loop.call_soon_threadsafe(lambda: loop.create_task(_graceful_shutdown(cause)))
+        loop.call_soon_threadsafe(_begin_shutdown, cause)
 
     def _request_shutdown(reason: str) -> None:
-        cause = f"shutdown requested ({reason})"
-        loop.call_soon_threadsafe(lambda: loop.create_task(_graceful_shutdown(cause)))
+        loop.call_soon_threadsafe(_begin_shutdown, f"shutdown requested ({reason})")
 
     node._shutdown_requester = _request_shutdown
 
     for sig, name in ((signal.SIGINT, "SIGINT"), (signal.SIGTERM, "SIGTERM")):
         loop.add_signal_handler(
             sig,
-            lambda n=name: loop.create_task(_graceful_shutdown(f"received {n}")),
+            lambda n=name: _begin_shutdown(f"received {n}"),
         )
         signal.signal(sig, _c_sig_handler)
         signal.siginterrupt(sig, False)
@@ -333,7 +381,8 @@ async def async_main(
         raise
     finally:
         with contextlib.suppress(Exception):
-            await node.kill_launches()
+            await asyncio.wait_for(node.kill_launches(), timeout=LAUNCH_STOP_S)
+        _kill_leftovers(node)
 
         current = asyncio.current_task()
         pending = [t for t in asyncio.all_tasks(loop) if t is not current and not t.done()]
@@ -341,7 +390,7 @@ async def async_main(
             task.cancel()
         if pending:
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=2.0)
+                await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=CANCEL_S)
 
         await loop.run_in_executor(None, executor.shutdown)
         with contextlib.suppress(Exception):

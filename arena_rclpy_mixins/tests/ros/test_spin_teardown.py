@@ -115,6 +115,33 @@ def test_spin_node_on_events_executor_sigterm_with_many_subscriptions_is_quiet()
     _exits_quietly("sync_events_crowded", signal.SIGTERM)
 
 
+def _running(pid: int) -> bool:
+    try:
+        return pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def test_async_main_kills_the_processes_its_launches_leave(tmp_path: pathlib.Path):
+    from arena_rclpy_mixins.stop_budget import stop_budget_s
+
+    proc = subprocess.Popen([sys.executable, str(_CHILD), "async_stubborn_children", str(tmp_path)], env=_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        _await_line(proc, "READY", time.monotonic() + 60.0)
+        launched, loner = (int((tmp_path / name).read_text()) for name in ("launched", "loner"))
+        start = time.monotonic()
+        proc.send_signal(signal.SIGINT)
+        _, stderr = proc.communicate(timeout=60)
+        took = time.monotonic() - start
+    finally:
+        proc.kill()
+    assert proc.returncode == 0, stderr
+    assert took < stop_budget_s(), stderr
+    assert not _running(launched), stderr
+    assert not _running(loner), stderr
+    assert f"sleep[{loner}]" in stderr, stderr
+
+
 def test_async_main_reports_loop_stall():
     proc = subprocess.Popen([sys.executable, str(_CHILD), "async_stall"], env=_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     assert proc.stdout is not None

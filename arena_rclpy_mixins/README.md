@@ -28,7 +28,7 @@ Sourced from `__init__.py` plus the submodules it re-exports.
 | `ClientWrapper` | class | Async `call_timeout()` / sync `call_timeout_sync()` around a service client, bounded `call_forever()`, `prime()` answering a caller's harmless probe before the first call | Service calls with timeout logging |
 | `ActionClientWrapper` | class | `send_goal()`, `send_goal_timeout()`, `await_result()`, `send_and_await()`, `cancel()`, `ensure()` | Action client with timeout wrappers |
 | `AsyncUtil` | class | `AsyncUtil.timeout(coro, sec)`: `asyncio.wait_for` that returns `None` on timeout | One-off timeout wrapper |
-| `AsyncLaunchManager` / `LaunchHandle` | class | `launch_description()` returns a `LaunchHandle` (awaitable to completion; `shutdown()` gracefully terminates child processes); `kill_all()` shuts down all. Environment actions act on a per-launch copy of `os.environ` (`IsolatedEnvironmentContext`), never on the process environment | Nodes that programmatically launch sub-processes |
+| `AsyncLaunchManager` / `LaunchHandle` | class | `launch_description()` returns a `LaunchHandle` (awaitable to completion; `shutdown()` gracefully terminates child processes, SIGTERM after 2 s and SIGKILL 1 s later); `kill_all()` shuts down all. Environment actions act on a per-launch copy of `os.environ` (`IsolatedEnvironmentContext`), never on the process environment | Nodes that programmatically launch sub-processes |
 | `LazyPublisher` | class | Wraps a volatile publisher: `.wanted` and `.publish(build)` build and send only while the topic has a subscriber. A latched publisher is wrapped with a warning and always sends | Viewer and debug topics whose messages are costly to build. Never lockstep channels, heartbeats or control topics |
 | `LazySubscription` | class | Subscribes only while the `LazyPublisher` it feeds is wanted, checked once per second of wall time, so the upstream publisher sees no subscriber either | Relays and converters whose only output is a lazy topic |
 | `Namespace` | class | `str` subclass with `/`-join `__call__`, `.simulation_ns`, `.robot_ns`, `.remove_double_slash()` | Building topic / service paths |
@@ -158,8 +158,15 @@ executor.
 `async_main` initializes rclpy, creates the executor from `create_executor()`
 (`DrainingEventsExecutor` in `events_executor.py`), spins it in a thread-pool worker,
 installs `SIGINT`/`SIGTERM` handlers, calls `node.setup()`, and on shutdown
-awaits `node.teardown()` (5 s timeout), cancels pending tasks, drains launches,
-and calls `rclpy.try_shutdown()`. A node that decides to exit calls
+sets `node.stopping`, awaits `node.teardown()` (`TEARDOWN_TIMEOUT_S`, 5 s unless
+the node class sets another), stops its launches, cancels pending tasks, and calls
+`rclpy.try_shutdown()`. Launches that have not stopped within `LAUNCH_STOP_S` (4 s)
+are SIGKILLed with every other process still below the node and the process groups
+those lead, named in one warning. `stop_budget.py` holds these stages and derives
+from them how long such a node takes to exit (`stop_budget_s`), how long a parent
+waits for such a child (`child_grace_s`, `parent_teardown_timeout_s`), and the
+`sigterm_timeout` of the launch action that runs it (`launch_sigterm_timeout`).
+A node that decides to exit calls
 `self.request_shutdown(reason)` from any thread to take the same path. Calling
 `rclpy.try_shutdown()` directly invalidates the context while tasks still run.
 After a signal or a request, `SIGINT` stays ignored until the process exits.
