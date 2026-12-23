@@ -195,7 +195,9 @@ callback of an entity that exists when the spin starts is logged on its node, at
 second, and the spin goes on.
 `node_host.py` is the program around it: its arguments are `<module>:<Class>` targets, each a
 node class that takes no arguments. A target that fails to start is logged and left out, and
-the process exits with status 1 when none started. Parameters and remaps of one node are
+the process exits with status 1 when none started, and through `exit_now()` once the spin ends.
+`exit_now()` flushes the streams, runs the atexit handlers and leaves with `os._exit`, since the
+native finalization after an events executor can hang. Parameters and remaps of one node are
 ordinary ROS arguments scoped by its name (`-r <node>:<from>:=<to>`, a params file with a
 `/**/<node>` section).
 `spin_context()` is a context manager that suppresses `KeyboardInterrupt` /

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import atexit
+import os
+import pathlib
+
 from rclpy.node import Node
 from std_msgs.msg import String
 
@@ -22,6 +26,15 @@ class Relay(Node):
 
     def _on_message(self, msg: String) -> None:
         self._pub.publish(String(data=msg.data))
+
+
+class WritesAtExit(Relay):
+    """Relay that prints a line it has not flushed and registers an atexit handler writing the file `HOST_AT_EXIT` names."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        print("unflushed line", end="")
+        atexit.register(pathlib.Path(os.environ["HOST_AT_EXIT"]).write_text, "ran")
 
 
 class EveryOther(Relay):

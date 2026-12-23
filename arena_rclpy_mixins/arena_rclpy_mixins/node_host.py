@@ -13,7 +13,7 @@ import rclpy.logging
 from rclpy.node import Node
 from rclpy.utilities import remove_ros_args
 
-from arena_rclpy_mixins.spin import spin_nodes
+from arena_rclpy_mixins.spin import exit_now, spin_nodes
 
 
 def start_nodes(targets: Sequence[str]) -> list[Node]:
@@ -36,3 +36,4 @@ def main() -> None:
         rclpy.try_shutdown()
         raise SystemExit(1)
     spin_nodes(nodes)
+    exit_now()

@@ -23,8 +23,8 @@ _PROGRAM = "from arena_rclpy_mixins.node_host import main; main()"
 
 
 @contextlib.contextmanager
-def _host(log: pathlib.Path, *args: str) -> Iterator[subprocess.Popen[str]]:
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(pathlib.Path(__file__).parent), os.environ.get("PYTHONPATH", "")])}
+def _host(log: pathlib.Path, *args: str, **extra_env: str) -> Iterator[subprocess.Popen[str]]:
+    env = {**os.environ, **extra_env, "PYTHONPATH": os.pathsep.join([str(pathlib.Path(__file__).parent), os.environ.get("PYTHONPATH", "")])}
     with log.open("w") as out:
         proc = subprocess.Popen([sys.executable, "-c", _PROGRAM, *args], env=env, stdout=out, stderr=subprocess.STDOUT, text=True)
         try:
@@ -64,6 +64,17 @@ def test_a_renamed_node_gets_its_own_remaps_next_to_a_node_that_exits_at_start(t
         proc.send_signal(signal.SIGINT)
         assert proc.wait(timeout=30) == 0
     assert "_host_nodes:Exits did not start" in log.read_text()
+
+
+def test_a_host_stopped_by_sigint_runs_its_atexit_handlers_and_flushes_its_output(tmp_path: pathlib.Path, probe: Node) -> None:
+    log = tmp_path / "host.log"
+    marker = tmp_path / "at_exit"
+    with _host(log, "_host_nodes:WritesAtExit", HOST_AT_EXIT=str(marker)) as proc:
+        assert _send(probe, "/relay_in", "/relay_out", 1) == ["0"]
+        proc.send_signal(signal.SIGINT)
+        assert proc.wait(timeout=30) == 0
+    assert marker.read_text() == "ran"
+    assert "unflushed line" in log.read_text()
 
 
 def test_a_callback_that_raises_is_logged_and_the_rest_of_the_burst_arrives(tmp_path: pathlib.Path, probe: Node) -> None:
