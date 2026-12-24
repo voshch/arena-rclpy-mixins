@@ -186,7 +186,9 @@ safe while it spins. `add_node` and `remove_node` take effect on the executor's 
 so nodes may join and leave from any thread. A `TimeNode` it spins on another thread
 runs its `destroy_*` calls and `destroy_node` on that thread and waits for them, so no
 entity is destroyed while the executor registers it. A call that thread does not take up
-within a second runs on the caller's thread.
+within a second runs on the caller's thread, and like `remove_node` from another thread it
+waits up to a second until the executor has registered the entities it listed. The executor
+skips an entity whose destruction was requested before it listed it.
 
 `spin_node(node)` is the simpler sync equivalent for non-async nodes, and
 `spin_node(node, executor=create_executor())` runs one on the events executor.

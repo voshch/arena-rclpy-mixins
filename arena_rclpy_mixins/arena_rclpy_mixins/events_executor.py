@@ -12,6 +12,7 @@ import weakref
 
 from rclpy.exceptions import InvalidHandle
 from rclpy.impl.implementation_singleton import rclpy_implementation as _rclpy
+from rclpy.waitable import NumberOfEntities
 
 if typing.TYPE_CHECKING:
     import rclpy.context
@@ -21,6 +22,7 @@ if typing.TYPE_CHECKING:
     import rclpy.waitable
 
 _DESTROY_WAIT_S = 1.0
+_UPDATE_WAIT_S = 1.0
 _rcl = ctypes.CDLL("librcl.so")
 _SET_CALLBACK = {
     "subscriptions": _rcl.rcl_subscription_set_on_new_message_callback,
@@ -46,6 +48,57 @@ class _WaitSet(typing.Protocol):
     def pointer(self) -> int: ...
 
 
+def _alive(entity: typing.Any) -> bool:  # noqa: ANN401
+    """Whether `entity` can still be entered, False once its destruction was requested."""
+    try:
+        entity.__enter__()
+    except InvalidHandle:
+        return False
+    entity.__exit__(None, None, None)
+    return True
+
+
+class _Update:
+    """Lock the spinning thread holds from listing entities until the update that registers them ended, which removals and destroys from other threads wait up to a second for."""
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self._held = False
+        self._executor: weakref.ref[rclpy.executors.Executor] | None = None
+
+    def bind(self, executor: rclpy.executors.Executor) -> None:
+        self._executor = weakref.ref(executor)
+
+    def begin(self) -> None:
+        if self._held:
+            return
+        self.lock.acquire()
+        self._held = True
+        if self._executor is not None and (executor := self._executor()) is not None:
+            executor.create_task(self.end)
+
+    def end(self) -> None:
+        if self._held:
+            self._held = False
+            self.lock.release()
+
+    @contextlib.contextmanager
+    def waited(self) -> typing.Iterator[None]:
+        """Hold the lock for the block, or run it without the lock once a second passed."""
+        locked = self.lock.acquire(timeout=_UPDATE_WAIT_S)
+        try:
+            yield
+        finally:
+            if locked:
+                self.lock.release()
+
+
+class _Destroying(threading.local):
+    """Per thread, whether it runs a destroy of this executor off the spinning thread."""
+
+    active = False
+
+
 class _WaitableSlot:
     """A waitable as the executor holds it: once retired or destroyed it gets no new events and ignores the queued ones."""
 
@@ -55,6 +108,7 @@ class _WaitableSlot:
         self.retired = False
         self.drained = False
         self._destroyed = False
+        self._entered = 0
 
     @property
     def registered(self) -> bool:
@@ -75,16 +129,29 @@ class _WaitableSlot:
     def _futures(self) -> typing.Sequence[object]:
         return () if self._ignoring else self._waitable._futures
 
+    def check(self) -> None:
+        if not self._ignoring and not _alive(self._waitable):
+            self._destroyed = True
+
     def __enter__(self) -> None:
-        self._waitable.__enter__()
+        if not self._destroyed:
+            self._waitable.__enter__()
+            self._entered += 1
 
     def __exit__(self, t: object, v: object, tb: object) -> None:
-        self._waitable.__exit__(t, v, tb)
+        if self._entered:
+            self._entered -= 1
+            self._waitable.__exit__(t, v, tb)
 
     def get_num_entities(self) -> rclpy.waitable.NumberOfEntities:
+        if self._destroyed:
+            return NumberOfEntities()
         return self._waitable.get_num_entities()
 
     def add_to_wait_set(self, wait_set: _WaitSet) -> None:
+        if self._destroyed:
+            self._entities = []
+            return
         self._waitable.add_to_wait_set(wait_set)
         entities = _RclWaitSet.from_address(wait_set.pointer)
         self._entities = [(kind, getattr(entities, kind)[i]) for kind in _SET_CALLBACK for i in range(getattr(entities, f"size_of_{kind}"))]
@@ -118,9 +185,10 @@ class _WaitablesNode:
 
     subscriptions = timers = clients = services = guards = ()
 
-    def __init__(self) -> None:
+    def __init__(self, update: _Update) -> None:
         self.nodes: dict[rclpy.node.Node, _NodeView] = {}
         self._slots: dict[rclpy.waitable.Waitable, _WaitableSlot] = {}
+        self._update = update
 
     @property
     def executor(self) -> rclpy.executors.Executor:
@@ -134,6 +202,7 @@ class _WaitablesNode:
 
     @property
     def waitables(self) -> list[_WaitableSlot]:
+        self._update.begin()
         live = {waitable for node in tuple(self.nodes) for waitable in node.waitables}
         for waitable, slot in tuple(self._slots.items()):
             if slot.drained:
@@ -148,6 +217,8 @@ class _WaitablesNode:
                 self.executor.create_task(self._drain, slot)
         for waitable in live - self._slots.keys():
             self._slots[waitable] = _WaitableSlot(waitable)
+        for slot in self._slots.values():
+            slot.check()
         return list(self._slots.values())
 
     def _drain(self, slot: _WaitableSlot) -> None:
@@ -171,12 +242,14 @@ class _NodeView:
 
     waitables = ()
 
-    def __init__(self, node: rclpy.node.Node) -> None:
+    def __init__(self, node: rclpy.node.Node, update: _Update) -> None:
         self.node = node
         self.removed = False
+        self._update = update
 
     def _entities(self, kind: str) -> list[typing.Any]:
-        return [] if self.removed else list(getattr(self.node, kind))
+        self._update.begin()
+        return [] if self.removed else [entity for entity in list(getattr(self.node, kind)) if _alive(entity.handle)]
 
     @property
     def subscriptions(self) -> list[typing.Any]:
@@ -218,23 +291,28 @@ class DrainingEventsExecutor(_rclpy.EventsExecutor):
         faulthandler.enable()
         self._spin_lock = threading.RLock()
         self._spinner: int | None = None
-        self._waitables = _WaitablesNode()
+        self._update = _Update()
+        self._destroying = _Destroying()
+        self._waitables = _WaitablesNode(self._update)
         super().add_node(self._waitables)
         super().add_node(_IdleNode())
         context.on_shutdown(self.wake)
+        self._update.bind(self)
 
     def add_node(self, node: rclpy.node.Node) -> bool:
         if node in self._waitables.nodes:
             return False
-        view = self._waitables.nodes[node] = _NodeView(node)
+        view = self._waitables.nodes[node] = _NodeView(node, self._update)
         node.executor = self
         self.create_task(functools.partial(_rclpy.EventsExecutor.add_node, self, view))
         return True
 
     def remove_node(self, node: rclpy.node.Node) -> None:
-        view = self._waitables.nodes.pop(node, None)
+        with self._update.waited():
+            view = self._waitables.nodes.pop(node, None)
+            if view is not None:
+                view.removed = True
         if view is not None:
-            view.removed = True
             self.wake()
             self.create_task(functools.partial(_rclpy.EventsExecutor.remove_node, self, view))
 
@@ -244,8 +322,9 @@ class DrainingEventsExecutor(_rclpy.EventsExecutor):
     def destroy[T](self, destroy: typing.Callable[[], T]) -> T:
         """Run `destroy` on the thread that spins this executor and wait for it, or on this thread if none does or it does not get to it within a second."""
         with self._spin_lock:
-            if self._spinner is None or self._spinner == threading.get_ident():
-                return destroy()
+            direct = self._spinner is None or self._spinner == threading.get_ident() or self._destroying.active
+        if direct:
+            return self._destroy_here(destroy)
         claim = threading.Lock()
         done = threading.Event()
         outcome: list[T] = []
@@ -263,11 +342,21 @@ class DrainingEventsExecutor(_rclpy.EventsExecutor):
 
         self.create_task(_run)
         if not done.wait(_DESTROY_WAIT_S) and claim.acquire(blocking=False):
-            return destroy()
+            return self._destroy_here(destroy)
         done.wait()
         if failure:
             raise failure[0]
         return outcome[0]
+
+    def _destroy_here[T](self, destroy: typing.Callable[[], T]) -> T:
+        """Run `destroy` on this thread under the update lock, the destroys it nests running here at once."""
+        outer = self._destroying.active
+        self._destroying.active = True
+        try:
+            with self._update.waited():
+                return destroy()
+        finally:
+            self._destroying.active = outer
 
     @contextlib.contextmanager
     def _spinning(self) -> typing.Iterator[None]:
@@ -276,6 +365,7 @@ class DrainingEventsExecutor(_rclpy.EventsExecutor):
         try:
             yield
         finally:
+            self._update.end()
             with self._spin_lock:
                 self._spinner = previous
 
