@@ -136,6 +136,17 @@ class OrderedLaunches(ArenaMixinNode):
             await handle.shutdown()
 
 
+class RunningCallback(ArenaMixinNode):
+    """Has a coroutine callback running when the signal arrives."""
+
+    async def setup(self) -> None:
+        self.create_timer(0.05, self.ros_callback(self._wait))
+
+    async def _wait(self) -> None:
+        print("READY", flush=True)
+        await asyncio.sleep(120)
+
+
 class Stall(ArenaMixinNode):
     """Block the loop past the watchdog threshold, then report back."""
 
@@ -255,6 +266,8 @@ def main() -> None:
         Requester.run_main("teardown_request")
     elif mode == "async_stubborn_children":
         StubbornChildren.run_main("teardown_stubborn", pathlib.Path(sys.argv[2]))
+    elif mode == "async_running_callback":
+        RunningCallback.run_main("teardown_running_callback")
     elif mode == "async_ordered_launches":
         OrderedLaunches.run_main("teardown_ordered", pathlib.Path(sys.argv[2]))
     elif mode == "async_stall":

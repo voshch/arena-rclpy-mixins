@@ -58,6 +58,10 @@ def test_async_main_sigterm_is_quiet():
     _exits_quietly("async_storm", signal.SIGTERM)
 
 
+def test_async_main_is_quiet_when_a_coroutine_callback_is_running():
+    _exits_quietly("async_running_callback")
+
+
 def test_async_main_absorbs_a_repeated_sigint_during_teardown():
     _exits_quietly("async_slow_teardown", again_after="TEARDOWN")
 

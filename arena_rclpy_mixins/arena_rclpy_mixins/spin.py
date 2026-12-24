@@ -306,7 +306,7 @@ async def async_main(
                 return
             except ExternalShutdownException:
                 return
-            except InvalidHandle:
+            except (InvalidHandle, asyncio.CancelledError):
                 continue
             except _rclpy.RCLError:
                 if rclpy.ok():
