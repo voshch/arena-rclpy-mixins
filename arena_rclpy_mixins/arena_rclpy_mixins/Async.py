@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import functools
 import inspect
 import os
@@ -10,6 +11,7 @@ import typing
 import warnings
 
 import launch
+import launch.launch_service
 import launch_ros.actions
 import rclpy.action
 import rclpy.action.client
@@ -97,12 +99,43 @@ class IsolatedEnvironmentContext(launch.LaunchContext):
         self._environment.update(environment)
 
 
+class _NoSignals:
+    """Stands in for the signal manager of a LaunchService and handles no signal."""
+
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        del loop
+
+    def __enter__(self) -> typing.Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        pass
+
+    def handle(self, signum: int, handler: typing.Callable[[int], None] | None) -> None:
+        pass
+
+
+class EmbeddedLaunchService(launch.LaunchService):
+    """LaunchService that leaves SIGINT and SIGTERM to the node it runs in, which shuts its launches down in its own order."""
+
+    @contextlib.contextmanager
+    def _prepare_run_loop(self) -> typing.Iterator[tuple[asyncio.AbstractEventLoop, asyncio.Task | None]]:
+        with contextlib.ExitStack() as stack:
+            manager = launch.launch_service.AsyncSafeSignalManager
+            launch.launch_service.AsyncSafeSignalManager = _NoSignals
+            try:
+                run_loop = stack.enter_context(super()._prepare_run_loop())
+            finally:
+                launch.launch_service.AsyncSafeSignalManager = manager
+            yield run_loop
+
+
 class AsyncLaunchManager:
     def __init__(self):
         self.active_launches: set[LaunchHandle] = set()
 
     async def launch_description(self, description: launch.LaunchDescription) -> LaunchHandle:
-        ls = launch.LaunchService(noninteractive=True)
+        ls = EmbeddedLaunchService(noninteractive=True)
         IsolatedEnvironmentContext.adopt(ls.context)
         ls.include_launch_description(
             launch.LaunchDescription(

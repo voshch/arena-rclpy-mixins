@@ -160,7 +160,8 @@ executor.
 installs `SIGINT`/`SIGTERM` handlers, calls `node.setup()`, and on shutdown
 sets `node.stopping`, awaits `node.teardown()` (`TEARDOWN_TIMEOUT_S`, 5 s unless
 the node class sets another), stops its launches, cancels pending tasks, and calls
-`rclpy.try_shutdown()`. Launches that have not stopped within `LAUNCH_STOP_S` (4 s)
+`rclpy.try_shutdown()`. The launches of a node (`EmbeddedLaunchService`) ignore signals
+themselves, so `teardown()` decides in which order they stop. Launches that have not stopped within `LAUNCH_STOP_S` (4 s)
 are SIGKILLed with every other process still below the node and the process groups
 those lead, named in one warning. `stop_budget.py` holds these stages and derives
 from them how long such a node takes to exit (`stop_budget_s`), how long a parent

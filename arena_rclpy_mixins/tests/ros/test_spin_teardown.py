@@ -9,6 +9,8 @@ import subprocess
 import sys
 import time
 
+import pytest
+
 _CHILD = pathlib.Path(__file__).with_name("_teardown_child.py")
 _NOISE = ("Traceback", "context is not valid", "context is invalid", "never retrieved", "terminate called", "Fatal Python error")
 
@@ -140,6 +142,19 @@ def test_async_main_kills_the_processes_its_launches_leave(tmp_path: pathlib.Pat
     assert not _running(launched), stderr
     assert not _running(loner), stderr
     assert f"sleep[{loner}]" in stderr, stderr
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+def test_a_signal_leaves_the_order_of_the_launches_to_the_node(tmp_path: pathlib.Path, sig: signal.Signals):
+    proc = subprocess.Popen([sys.executable, str(_CHILD), "async_ordered_launches", str(tmp_path)], env=_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        _await_line(proc, "READY", time.monotonic() + 60.0)
+        proc.send_signal(sig)
+        _, stderr = proc.communicate(timeout=60)
+    finally:
+        proc.kill()
+    assert proc.returncode == 0, stderr
+    assert (tmp_path / "signals").read_text().splitlines() == ["consumer SIGINT", "consumer gone", "source SIGINT", "source gone"], stderr
 
 
 def test_async_main_reports_loop_stall():

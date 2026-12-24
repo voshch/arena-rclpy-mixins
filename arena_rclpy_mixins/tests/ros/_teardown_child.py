@@ -99,6 +99,43 @@ class StubbornChildren(ArenaMixinNode):
         print("READY", flush=True)
 
 
+_LOG_SIGNALS = """
+import os, pathlib, signal, sys, time
+log, name = pathlib.Path(sys.argv[1]) / "signals", sys.argv[2]
+def stop(signum, _frame):
+    with log.open("a") as f:
+        f.write(f"{name} {signal.Signals(signum).name}\\n")
+    time.sleep(0.5)
+    with log.open("a") as f:
+        f.write(f"{name} gone\\n")
+    os._exit(0)
+for sig in (signal.SIGINT, signal.SIGTERM):
+    signal.signal(sig, stop)
+(log.parent / name).touch()
+time.sleep(120)
+"""
+
+
+class OrderedLaunches(ArenaMixinNode):
+    """Runs two launches and stops the consumer before the source."""
+
+    def __init__(self, name: str, out: pathlib.Path) -> None:
+        super().__init__(name)
+        self._out = out
+
+    async def setup(self) -> None:
+        import launch
+
+        self._launches = [await self.do_launch_tracked(launch.LaunchDescription([launch.actions.ExecuteProcess(cmd=[sys.executable, "-c", _LOG_SIGNALS, str(self._out), name])])) for name in ("consumer", "source")]
+        while not all((self._out / name).exists() for name in ("consumer", "source")):
+            await asyncio.sleep(0.05)
+        print("READY", flush=True)
+
+    async def teardown(self) -> None:
+        for handle in self._launches:
+            await handle.shutdown()
+
+
 class Stall(ArenaMixinNode):
     """Block the loop past the watchdog threshold, then report back."""
 
@@ -218,6 +255,8 @@ def main() -> None:
         Requester.run_main("teardown_request")
     elif mode == "async_stubborn_children":
         StubbornChildren.run_main("teardown_stubborn", pathlib.Path(sys.argv[2]))
+    elif mode == "async_ordered_launches":
+        OrderedLaunches.run_main("teardown_ordered", pathlib.Path(sys.argv[2]))
     elif mode == "async_stall":
         Stall.run_main("teardown_stall")
     elif mode == "watchdog_deadline":
