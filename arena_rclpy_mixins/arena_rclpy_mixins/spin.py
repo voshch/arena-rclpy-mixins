@@ -68,8 +68,8 @@ def spin_context(
 
 
 @contextlib.contextmanager
-def _shutdown_executor_on_signal(executor: rclpy.executors.Executor) -> Iterator[Callable[[], None]]:
-    """Route SIGINT and SIGTERM to executor.shutdown() from a helper thread, ignore SIGINT once one arrived, and yield a shutdown serialized with the helper's."""
+def _shutdown_executor_on_signal(executor: rclpy.executors.Executor, before_stop: Callable[[], None] | None = None) -> Iterator[Callable[[], None]]:
+    """Route SIGINT and SIGTERM to `before_stop` and executor.shutdown() from a helper thread, ignore SIGINT once one arrived, and yield a shutdown serialized with the helper's."""
     lock = threading.Lock()
 
     def _shutdown() -> None:
@@ -89,6 +89,8 @@ def _shutdown_executor_on_signal(executor: rclpy.executors.Executor) -> Iterator
     def _watch() -> None:
         while (data := reader.recv(1)) != b"\0":
             if data[0] in (signal.SIGINT, signal.SIGTERM):
+                if before_stop is not None and not signalled.is_set():
+                    before_stop()
                 signalled.set()
                 _shutdown()
 
@@ -114,11 +116,11 @@ def exit_now(code: int = 0) -> typing.NoReturn:
     os._exit(code)
 
 
-def spin_node(node: rclpy.node.Node, *, executor: rclpy.executors.Executor | None = None) -> None:
-    """Spin a single node until shutdown, on the given executor or the global one."""
+def spin_node(node: rclpy.node.Node, *, executor: rclpy.executors.Executor | None = None, before_stop: Callable[[], None] | None = None) -> None:
+    """Spin a single node until shutdown, on the given executor or the global one, which still spins while `before_stop` runs on the first signal."""
     if executor is None:
         executor = rclpy.get_global_executor()
-    with _shutdown_executor_on_signal(executor) as shutdown, spin_context():
+    with _shutdown_executor_on_signal(executor, before_stop) as shutdown, spin_context():
         try:
             executor.add_node(node)
             executor.spin()

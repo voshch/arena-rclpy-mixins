@@ -85,6 +85,10 @@ def test_spin_node_on_events_executor_sigint_is_quiet():
     _exits_quietly("sync_events")
 
 
+def test_spin_node_still_spins_while_before_stop_runs():
+    _exits_quietly("sync_events_before_stop", again_after="TICKED True")
+
+
 def test_spin_node_absorbs_a_repeated_sigint_after_returning():
     _exits_quietly("sync_events_linger", again_after="RETURNED")
 

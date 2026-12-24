@@ -190,7 +190,9 @@ within a second runs on the caller's thread.
 `spin_node(node, executor=create_executor())` runs one on the events executor.
 On `SIGINT`/`SIGTERM` it shuts the executor down from a helper thread, destroys
 the node, then shuts rclpy down. Its own shutdown and the helper's run one at a
-time. After a signal, `SIGINT` stays ignored.
+time. After a signal, `SIGINT` stays ignored. `before_stop=<callable>` runs on
+the helper thread at the first signal while the executor still spins, for a node that
+waits for a last message.
 `spin_nodes(nodes)` does the same for several nodes on one events executor. An exception in a
 callback of an entity that exists when the spin starts is logged on its node, at most once a
 second, and the spin goes on.

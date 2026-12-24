@@ -212,6 +212,25 @@ class Plain(rclpy.node.Node):
             print("READY", flush=True)
 
 
+class Waiting(Plain):
+    """Plain node that, asked to stop, waits for three more ticks of its timer."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._ticks = 0
+
+    def _tick(self) -> None:
+        super()._tick()
+        self._ticks += 1
+
+    def await_ticks(self) -> None:
+        wanted = self._ticks + 3
+        deadline = time.monotonic() + 10.0
+        while self._ticks < wanted and time.monotonic() < deadline:
+            time.sleep(0.01)
+        print(f"TICKED {self._ticks >= wanted}", flush=True)
+
+
 class Idle(rclpy.node.Node):
     """Node that reports ready from a one-shot timer and then leaves the executor idle."""
 
@@ -282,6 +301,10 @@ def main() -> None:
     elif mode == "sync_events":
         rclpy.init()
         spin_node(Plain(), executor=create_executor())
+    elif mode == "sync_events_before_stop":
+        rclpy.init()
+        waiting = Waiting()
+        spin_node(waiting, executor=create_executor(), before_stop=waiting.await_ticks)
     elif mode == "sync_events_linger":
         rclpy.init()
         spin_node(Plain(), executor=create_executor())
