@@ -52,6 +52,7 @@ class MyNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
 ```
 
 `run_main` (classmethod) is the standard entry point: `def main(): MyNode.run_main()`.
+A program script or console entry reaches that `main` through `entry.run("<package>.<module>")`, which imports only the standard library before it imports the node module, so a SIGINT during the imports or before the node took over signals ends the process quietly with status 0 instead of a `KeyboardInterrupt` traceback.
 
 ## Async bridge
 
