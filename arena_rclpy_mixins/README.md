@@ -93,7 +93,8 @@ the timer's grid, unless the timer was cancelled, retuned or reset since, and ru
 the timer once if the call it lost has passed by then: the `EventsExecutor`
 queues a due timer again on every clock jump and timer reset until its dispatch
 runs, and each extra dispatch pushes the timer a period ahead and wedges a
-lockstep channel it beats. Timers on other clocks dispatch as in rclpy.
+lockstep channel it beats. Timers on other clocks dispatch as in rclpy. A timer
+destroyed while its dispatch is queued does not call back.
 `ClockEcho(node, publisher)` publishes through `publisher` and resends its latest
 message when
 `/clock` repeats the time it last saw, at most once per `min_interval_s` (0.25 s)

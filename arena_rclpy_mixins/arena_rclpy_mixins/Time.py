@@ -503,7 +503,7 @@ class TimeNode(rclpy.node.Node):
                 until = timer.time_until_next_call()
                 period = timer.timer_period_ns
             except InvalidHandle:
-                return True
+                return False
             if until is None or until <= period or timer.clock is not self.get_clock():
                 return True
             now = self.__ros_time()

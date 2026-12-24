@@ -90,6 +90,46 @@ def test_sim_clock_timer_beats_once_per_period_on_its_grid_through_lockstep_gate
         node.destroy_node()
 
 
+def test_a_dispatch_queued_before_its_node_is_destroyed_never_calls_back() -> None:
+    from arena_rclpy_mixins.Time import TimeNode
+
+    executor = _executor("events")
+    spinner = threading.Thread(target=executor.spin, daemon=True)
+    ticked = threading.Event()
+    destroyed = threading.Event()
+    late: list[bool] = []
+    node = TimeNode("sim_timer_destroyed")
+
+    def _tick() -> None:
+        if destroyed.is_set():
+            late.append(True)
+        ticked.set()
+
+    def _destroy_behind_a_due_tick() -> None:
+        time.sleep(0.05)
+        executor.create_task(_destroy)
+
+    def _destroy() -> None:
+        executor.remove_node(node)
+        node.destroy_node()
+        destroyed.set()
+
+    node.create_timer(0.01, _tick)
+    executor.add_node(node)
+    spinner.start()
+    try:
+        assert ticked.wait(5.0), "the timer never fired"
+        executor.create_task(_destroy_behind_a_due_tick)
+        assert destroyed.wait(5.0), "the node was never destroyed"
+        flushed = threading.Event()
+        executor.create_task(flushed.set)
+        assert flushed.wait(5.0), "the executor stopped after the destruction"
+        assert late == []
+    finally:
+        executor.shutdown()
+        spinner.join(timeout=5.0)
+
+
 def test_service_keeps_answering_while_a_sim_clock_timer_outruns_its_period() -> None:
     from std_srvs.srv import Trigger
 
