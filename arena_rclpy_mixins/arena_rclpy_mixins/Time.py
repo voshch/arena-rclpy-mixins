@@ -22,6 +22,7 @@ import rclpy.service
 import rclpy.subscription
 import rclpy.time
 import rclpy.timer
+import rclpy.type_support
 import rosgraph_msgs.msg
 from rclpy.exceptions import InvalidHandle
 from typing_extensions import Self
@@ -42,6 +43,36 @@ class _Stamped(typing.Protocol):
 
 
 _StampedT = typing.TypeVar('_StampedT', bound=_Stamped)
+
+
+def _invoke(callback: typing.Callable[..., object], info: rclpy.timer.TimerInfo) -> object:
+    """`callback` called as a timer's executor would, with `info` where its signature takes one."""
+    parameters = inspect.signature(callback).parameters.values()
+    for parameter in parameters:
+        if parameter.annotation is rclpy.timer.TimerInfo:
+            return callback(**{parameter.name: info})
+    positional = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    if any(parameter.kind in positional and parameter.default is inspect.Parameter.empty for parameter in parameters):
+        return callback(info)
+    return callback()
+
+
+def _gated[F: typing.Callable[..., object]](callback: F, due: typing.Callable[[], bool]) -> F:
+    """`callback` run only while `due` holds, a coroutine function stays one."""
+    if inspect.iscoroutinefunction(callback):
+
+        @functools.wraps(callback)
+        async def gated_async(*args: rclpy.timer.TimerInfo, **info: rclpy.timer.TimerInfo) -> object:
+            return await callback(*args, **info) if due() else None
+
+        return typing.cast(F, gated_async)
+
+    @functools.wraps(callback)
+    def gated(*args: rclpy.timer.TimerInfo, **info: rclpy.timer.TimerInfo) -> object:
+        return callback(*args, **info) if due() else None
+
+    return typing.cast(F, gated)
+
 
 _CLOCK_QOS = rclpy.qos.QoSProfile(
     depth=1,
@@ -208,6 +239,7 @@ class TimeNode(rclpy.node.Node):
 
     def __init__(self, node_name: str, *args: object, **kwargs: object) -> None:
         super().__init__(node_name, *args, **kwargs)
+        self.context.untrack_node(self)
         self.__clock_subscriber = self.create_subscription(
             rosgraph_msgs.msg.Clock,
             '/clock',
@@ -233,7 +265,7 @@ class TimeNode(rclpy.node.Node):
 
     def __ros_time(self) -> Time | None:
         clock = self.get_clock()
-        if isinstance(clock, rclpy.clock.ROSClock) and clock.ros_time_is_active:
+        if clock.clock_type == rclpy.clock.ClockType.ROS_TIME and clock.ros_time_is_active:
             return Time.parse(clock.now())
         return None
 
@@ -269,7 +301,10 @@ class TimeNode(rclpy.node.Node):
                 if due_ns != target_ns:
                     late.append(timer)
         for timer in late:
-            result = timer.callback()
+            if (callback := timer.callback) is None:
+                continue
+            info = rclpy.timer.TimerInfo(expected_call_time=now_ns, actual_call_time=now_ns, clock_type=timer.clock.clock_type)
+            result = _invoke(callback, info)
             if inspect.isawaitable(result):
                 await result
 
@@ -424,6 +459,8 @@ class TimeNode(rclpy.node.Node):
     ) -> _StampedT:
         """Temp-subscribe to topic, resolve on first message with header.stamp >= min_stamp
         (any message when min_stamp is None). Unbounded, narrates at warn_period."""
+        if not issubclass(msg_type, rclpy.type_support.Msg):
+            raise TypeError(f"{msg_type!r} is no message type")
         result: list[_StampedT] = []
 
         def _callback(msg: _StampedT) -> None:
@@ -490,7 +527,7 @@ class TimeNode(rclpy.node.Node):
     def create_timer(
         self,
         timer_period_sec: float,
-        callback: typing.Callable[[], typing.Any],
+        callback: rclpy.timer.TimerCallbackUnion | None,
         callback_group: rclpy.callback_groups.CallbackGroup | None = None,
         clock: rclpy.clock.Clock | None = None,
         autostart: bool = True,
@@ -521,18 +558,7 @@ class TimeNode(rclpy.node.Node):
                 executor.create_task(self.__settle_owed)
             return False
 
-        if inspect.iscoroutinefunction(callback):
-
-            async def _guarded_async() -> object:
-                return await callback() if _due() else None
-
-            guarded: typing.Callable[[], typing.Any] = _guarded_async
-        else:
-
-            def _guarded() -> object:
-                return callback() if _due() else None
-
-            guarded = _guarded
+        guarded = None if callback is None else _gated(callback, _due)
         timer = super().create_timer(timer_period_sec, guarded, callback_group=callback_group, clock=clock, autostart=autostart)
         return timer
 

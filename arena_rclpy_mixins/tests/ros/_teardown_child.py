@@ -192,6 +192,14 @@ class Failing(ArenaMixinNode):
         raise RuntimeError("callback failed")
 
 
+class SelfStop(ArenaMixinNode):
+    """Shuts rclpy down from its own setup while the executor spins."""
+
+    async def setup(self) -> None:
+        self._pub = self.create_publisher(String, "teardown_probe", 10)
+        rclpy.try_shutdown()
+
+
 class Plain(rclpy.node.Node):
     """Plain node with a timer, publishers and a service."""
 
@@ -296,6 +304,8 @@ def main() -> None:
     elif mode == "async_swallowed_cancel":
         spin._TEARDOWN_DEADLINE_S = 2.0
         Swallow.run_main("teardown_swallow")
+    elif mode == "async_self_stop":
+        SelfStop.run_main("teardown_self_stop")
     elif mode == "callback_failure":
         Failing.run_main("teardown_callback_failure")
     elif mode == "sync_events":

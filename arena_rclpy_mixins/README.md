@@ -188,7 +188,9 @@ runs its `destroy_*` calls and `destroy_node` on that thread and waits for them,
 entity is destroyed while the executor registers it. A call that thread does not take up
 within a second runs on the caller's thread, and like `remove_node` from another thread it
 waits up to a second until the executor has registered the entities it listed. The executor
-skips an entity whose destruction was requested before it listed it.
+skips an entity whose destruction was requested before it listed it. A `TimeNode` takes itself
+off the context's list of nodes to destroy at shutdown, so `rclpy.shutdown()` while the
+executor spins only ends the spin and whoever spins the node destroys it.
 
 `spin_node(node)` is the simpler sync equivalent for non-async nodes, and
 `spin_node(node, executor=create_executor())` runs one on the events executor.

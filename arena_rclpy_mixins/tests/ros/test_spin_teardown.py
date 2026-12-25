@@ -205,6 +205,12 @@ def test_async_main_exits_on_failing_async_callback():
     assert "callback failed" in proc.stderr
 
 
+def test_async_main_ends_when_the_node_shuts_rclpy_down():
+    proc = subprocess.run([sys.executable, str(_CHILD), "async_self_stop"], env=_env(), capture_output=True, text=True, timeout=20, check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert not any(marker in proc.stderr for marker in _NOISE), proc.stderr
+
+
 def test_spin_context_swallows_after_shutdown():
     proc = _run("sync_late")
     assert proc.returncode == 0, proc.stderr

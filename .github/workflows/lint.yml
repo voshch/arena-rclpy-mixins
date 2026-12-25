@@ -2,7 +2,7 @@ name: lint
 
 on:
   push:
-    branches: [jazzy]
+    branches: [lyrical]
   pull_request:
 
 jobs:

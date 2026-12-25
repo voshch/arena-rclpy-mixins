@@ -154,7 +154,8 @@ def spin_nodes(nodes: Sequence[rclpy.node.Node]) -> None:
         try:
             for node in nodes:
                 for entity in (*node.subscriptions, *node.timers, *node.services):
-                    entity.callback = _guarded(node, entity.callback)
+                    if entity.callback is not None:
+                        entity.callback = _guarded(node, entity.callback)
                 executor.add_node(node)
             executor.spin()
         finally:

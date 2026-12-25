@@ -8,6 +8,7 @@ import rclpy.publisher
 import rclpy.subscription
 from rclpy.clock import Clock, ClockType
 from rclpy.qos import QoSDurabilityPolicy, QoSProfile
+from rclpy.type_support import Msg
 
 
 class LazyPublisher[T]:
@@ -35,14 +36,14 @@ class LazyPublisher[T]:
         return True
 
 
-class LazySubscription[T]:
+class LazySubscription[T: Msg]:
     """Subscription that exists only while a publisher it feeds is wanted, checked every period_s of wall time."""
 
     def __init__(self, node: rclpy.node.Node, feeds: LazyPublisher | Sequence[LazyPublisher], msg_type: type[T], topic: str, callback: Callable[[T], None], qos_profile: QoSProfile | int, period_s: float = 1.0) -> None:
         self._node = node
         self._feeds = (feeds,) if isinstance(feeds, LazyPublisher) else tuple(feeds)
         self._args = (msg_type, topic, callback, qos_profile)
-        self._subscription: rclpy.subscription.Subscription | None = None
+        self._subscription: rclpy.subscription.Subscription[T] | None = None
         self._timer = node.create_timer(period_s, self._sync, clock=Clock(clock_type=ClockType.STEADY_TIME))
         self._sync()
 
@@ -53,7 +54,8 @@ class LazySubscription[T]:
     def _sync(self) -> None:
         wanted = any(feed.wanted for feed in self._feeds)
         if wanted and self._subscription is None:
-            self._subscription = self._node.create_subscription(*self._args)
+            msg_type, topic, callback, qos_profile = self._args
+            self._subscription = self._node.create_subscription(msg_type, topic, callback, qos_profile)
         elif not wanted and self._subscription is not None:
             self._node.destroy_subscription(self._subscription)
             self._subscription = None

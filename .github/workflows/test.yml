@@ -2,14 +2,14 @@ name: test
 
 on:
   push:
-    branches: [jazzy]
+    branches: [lyrical]
   pull_request:
 
 jobs:
   pytest:
     runs-on: ubuntu-latest
     container:
-      image: ros:jazzy
+      image: ros:lyrical
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,13 +26,13 @@ jobs:
       - name: Build
         shell: bash
         run: |
-          source /opt/ros/jazzy/setup.bash
+          source /opt/ros/lyrical/setup.bash
           colcon build --packages-select arena_rclpy_mixins
 
       - name: Run pytest
         shell: bash
         working-directory: src/arena_rclpy_mixins/arena_rclpy_mixins
         run: |
-          source /opt/ros/jazzy/setup.bash
+          source /opt/ros/lyrical/setup.bash
           source ../../../install/setup.bash
           pytest tests

@@ -25,7 +25,10 @@ from arena_rclpy_mixins.stop_budget import LAUNCH_SIGKILL_S, LAUNCH_SIGTERM_S
 from arena_rclpy_mixins.Time import TimeNode
 
 if typing.TYPE_CHECKING:
+    from rclpy.service import ServiceCallbackUnion
+    from rclpy.subscription import SubscriptionCallbackUnion
     from rclpy.subscription_content_filter_options import ContentFilterOptions
+    from rclpy.type_support import MsgT, Srv, SrvRequestT, SrvResponseT
 
 T = typing.TypeVar('T')
 
@@ -94,7 +97,7 @@ class IsolatedEnvironmentContext(launch.LaunchContext):
     def _reset_environment(self) -> None:
         self._replace_environment(self._environment_reset)
 
-    def _replace_environment(self, environment: dict[str, str]) -> None:
+    def _replace_environment(self, environment: typing.Mapping[str, str]) -> None:
         self._environment.clear()
         self._environment.update(environment)
 
@@ -244,33 +247,33 @@ class AsyncNode(TimeNode, rclpy.node.Node):
 
         def on_loop_done(done: concurrent.futures.Future[T]) -> None:
             if done.cancelled():
-                ros_future.set_exception(asyncio.CancelledError())
+                ros_future.set_exception(asyncio.CancelledError())  # pyright: ignore[reportArgumentType]
             elif (exc := done.exception()) is not None:
-                ros_future.set_exception(exc)
+                ros_future.set_exception(exc)  # pyright: ignore[reportArgumentType]
             else:
                 ros_future.set_result(done.result())
 
         asyncio.run_coroutine_threadsafe(coro(), self.event_loop).add_done_callback(on_loop_done)
         return ros_future
 
-    def ros_callback(self, fn: typing.Callable[..., T] | typing.Callable[..., typing.Awaitable[T]]) -> typing.Callable[..., T] | typing.Callable[..., typing.Coroutine[typing.Any, typing.Any, T]]:
+    def ros_callback[F: typing.Callable[..., object]](self, fn: F) -> F:
         """Executor-ready callback: coroutine functions run on the event loop without holding an executor thread."""
         if inspect.iscoroutinefunction(fn):
 
             @functools.wraps(fn)
-            async def ros_fn(*args: object, **kwargs: object) -> T:
-                return typing.cast(T, await self.loop_future(fn(*args, **kwargs)))
+            async def ros_fn(*args: object, **kwargs: object) -> object:
+                return await self.loop_future(fn(*args, **kwargs))
 
-            return ros_fn
+            return typing.cast(F, ros_fn)
 
         @functools.wraps(fn)
-        def sync_fn(*args: object, **kwargs: object) -> T:
+        def sync_fn(*args: object, **kwargs: object) -> object:
             result = fn(*args, **kwargs)
             if inspect.isawaitable(result):
                 return self.wait_for(result)
             return result
 
-        return sync_fn
+        return typing.cast(F, sync_fn)
 
     async def await_ros(self, ros_future: rclpy.task.Future) -> typing.Any:  # noqa: ANN401
         """Wraps a ROS Future into an Asyncio Future so it can be awaited."""
@@ -292,9 +295,9 @@ class AsyncNode(TimeNode, rclpy.node.Node):
 
     def create_subscription(
         self,
-        msg_type: type,
+        msg_type: type[MsgT],
         topic: str,
-        callback: typing.Callable[[rclpy.node.MsgType], None] | typing.Callable[[rclpy.node.MsgType], typing.Awaitable[None]],
+        callback: SubscriptionCallbackUnion[MsgT],
         qos_profile: rclpy.client.QoSProfile | int,
         *,
         callback_group: rclpy.client.CallbackGroup | None = None,
@@ -302,29 +305,31 @@ class AsyncNode(TimeNode, rclpy.node.Node):
         qos_overriding_options: rclpy.node.QoSOverridingOptions | None = None,
         raw: bool = False,
         content_filter_options: ContentFilterOptions | None = None,
-    ) -> rclpy.node.Subscription:
+        acceptable_buffer_backends: str | None = None,
+    ) -> rclpy.node.Subscription[MsgT]:
         wrapped = self.ros_callback(callback)
         return super().create_subscription(
             msg_type,
             topic,
-            wrapped,  # pyright: ignore[reportArgumentType]
+            wrapped,
             qos_profile,
             callback_group=callback_group,
             event_callbacks=event_callbacks,
             qos_overriding_options=qos_overriding_options,
             raw=raw,
             content_filter_options=content_filter_options,
+            acceptable_buffer_backends=acceptable_buffer_backends,
         )
 
     def create_service(
         self,
-        srv_type: type,
+        srv_type: type[Srv[SrvRequestT, SrvResponseT]],
         srv_name: str,
-        callback: typing.Callable[[rclpy.node.SrvTypeRequest, rclpy.node.SrvTypeResponse], rclpy.node.SrvTypeResponse] | typing.Callable[[rclpy.node.SrvTypeRequest, rclpy.node.SrvTypeResponse], typing.Awaitable[rclpy.node.SrvTypeResponse]],
+        callback: ServiceCallbackUnion[SrvRequestT, SrvResponseT],
         *,
         qos_profile: rclpy.client.QoSProfile = rclpy.qos.qos_profile_services_default,
         callback_group: rclpy.client.CallbackGroup | None = None,
-    ) -> rclpy.node.Service:
+    ) -> rclpy.node.Service[SrvRequestT, SrvResponseT]:
         wrapped = self.ros_callback(callback)
         return super().create_service(srv_type, srv_name, wrapped, qos_profile=qos_profile, callback_group=callback_group)
 

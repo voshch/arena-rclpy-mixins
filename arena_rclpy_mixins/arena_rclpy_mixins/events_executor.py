@@ -7,6 +7,7 @@ import ctypes
 import faulthandler
 import functools
 import threading
+import types
 import typing
 import weakref
 
@@ -18,6 +19,7 @@ if typing.TYPE_CHECKING:
     import rclpy.context
     import rclpy.executors
     import rclpy.node
+    import rclpy.subscription
     import rclpy.task
     import rclpy.waitable
 
@@ -41,13 +43,6 @@ class _RclWaitSet(ctypes.Structure):
     _fields_ = [field for kind in ("subscriptions", "guard_conditions", "timers", "clients", "services", "events") for field in ((kind, ctypes.POINTER(ctypes.c_void_p)), (f"size_of_{kind}", ctypes.c_size_t))]
 
 
-class _WaitSet(typing.Protocol):
-    """rclpy's wait set binding."""
-
-    @property
-    def pointer(self) -> int: ...
-
-
 def _alive(entity: typing.Any) -> bool:  # noqa: ANN401
     """Whether `entity` can still be entered, False once its destruction was requested."""
     try:
@@ -64,9 +59,9 @@ class _Update:
     def __init__(self) -> None:
         self.lock = threading.RLock()
         self._held = False
-        self._executor: weakref.ref[rclpy.executors.Executor] | None = None
+        self._executor: weakref.ref[DrainingEventsExecutor] | None = None
 
-    def bind(self, executor: rclpy.executors.Executor) -> None:
+    def bind(self, executor: DrainingEventsExecutor) -> None:
         self._executor = weakref.ref(executor)
 
     def begin(self) -> None:
@@ -81,6 +76,11 @@ class _Update:
         if self._held:
             self._held = False
             self.lock.release()
+
+    def listed(self, subscription: rclpy.subscription.Subscription) -> None:
+        """Have the executor take what `subscription` holds, after the update that registers it."""
+        if self._executor is not None and (executor := self._executor()) is not None:
+            executor.create_task(executor.take_pending, subscription)
 
     @contextlib.contextmanager
     def waited(self) -> typing.Iterator[None]:
@@ -138,7 +138,7 @@ class _WaitableSlot:
             self._waitable.__enter__()
             self._entered += 1
 
-    def __exit__(self, t: object, v: object, tb: object) -> None:
+    def __exit__(self, t: type[BaseException] | None, v: BaseException | None, tb: types.TracebackType | None) -> None:
         if self._entered:
             self._entered -= 1
             self._waitable.__exit__(t, v, tb)
@@ -148,7 +148,7 @@ class _WaitableSlot:
             return NumberOfEntities()
         return self._waitable.get_num_entities()
 
-    def add_to_wait_set(self, wait_set: _WaitSet) -> None:
+    def add_to_wait_set(self, wait_set: _rclpy.WaitSet) -> None:
         if self._destroyed:
             self._entities = []
             return
@@ -156,7 +156,7 @@ class _WaitableSlot:
         entities = _RclWaitSet.from_address(wait_set.pointer)
         self._entities = [(kind, getattr(entities, kind)[i]) for kind in _SET_CALLBACK for i in range(getattr(entities, f"size_of_{kind}"))]
 
-    def is_ready(self, wait_set: _WaitSet) -> bool:
+    def is_ready(self, wait_set: _rclpy.WaitSet) -> bool:
         if not self._ignoring:
             try:
                 return self._waitable.is_ready(wait_set)
@@ -246,6 +246,7 @@ class _NodeView:
         self.node = node
         self.removed = False
         self._update = update
+        self._listed: weakref.WeakSet[rclpy.subscription.Subscription] = weakref.WeakSet()
 
     def _entities(self, kind: str) -> list[typing.Any]:
         self._update.begin()
@@ -253,7 +254,12 @@ class _NodeView:
 
     @property
     def subscriptions(self) -> list[typing.Any]:
-        return self._entities("subscriptions")
+        subscriptions = self._entities("subscriptions")
+        for subscription in subscriptions:
+            if subscription not in self._listed:
+                self._update.listed(subscription)
+        self._listed = weakref.WeakSet(subscriptions)
+        return subscriptions
 
     @property
     def timers(self) -> list[typing.Any]:
@@ -294,8 +300,8 @@ class DrainingEventsExecutor(_rclpy.EventsExecutor):
         self._update = _Update()
         self._destroying = _Destroying()
         self._waitables = _WaitablesNode(self._update)
-        super().add_node(self._waitables)
-        super().add_node(_IdleNode())
+        super().add_node(self._waitables)  # pyright: ignore[reportArgumentType]
+        super().add_node(_IdleNode())  # pyright: ignore[reportArgumentType]
         context.on_shutdown(self.wake)
         self._update.bind(self)
 
@@ -303,8 +309,8 @@ class DrainingEventsExecutor(_rclpy.EventsExecutor):
         if node in self._waitables.nodes:
             return False
         view = self._waitables.nodes[node] = _NodeView(node, self._update)
-        node.executor = self
-        self.create_task(functools.partial(_rclpy.EventsExecutor.add_node, self, view))
+        node.executor = self  # pyright: ignore[reportAttributeAccessIssue]
+        self.create_task(functools.partial(_rclpy.EventsExecutor.add_node, self, view))  # pyright: ignore[reportArgumentType]
         return True
 
     def remove_node(self, node: rclpy.node.Node) -> None:
@@ -314,10 +320,23 @@ class DrainingEventsExecutor(_rclpy.EventsExecutor):
                 view.removed = True
         if view is not None:
             self.wake()
-            self.create_task(functools.partial(_rclpy.EventsExecutor.remove_node, self, view))
+            self.create_task(functools.partial(_rclpy.EventsExecutor.remove_node, self, view))  # pyright: ignore[reportArgumentType]
 
     def get_nodes(self) -> list[rclpy.node.Node]:
         return list(self._waitables.nodes)
+
+    def take_pending(self, subscription: rclpy.subscription.Subscription) -> None:
+        """Deliver the messages `subscription` already holds."""
+        message_only = subscription._callback_type is subscription.CallbackType.MessageOnly
+        while True:
+            try:
+                with subscription.handle:
+                    taken = subscription.handle.take_message(subscription.msg_type, subscription.raw)
+            except InvalidHandle:
+                return
+            if taken is None:
+                return
+            self.create_task(subscription.callback, *(taken[:1] if message_only else taken))
 
     def destroy[T](self, destroy: typing.Callable[[], T]) -> T:
         """Run `destroy` on the thread that spins this executor and wait for it, or on this thread if none does or it does not get to it within a second."""
