@@ -269,7 +269,7 @@ class ROSParamServer(rclpy.node.Node):
                 try:
                     successful &= callback(param.value)
                 except BaseException as e:
-                    self.get_logger().warn(f'setting parameter {param.name} with value {param.value} failed: {e}')
+                    self.get_logger().warning(f'setting parameter {param.name} with value {param.value} failed: {e}')
                     reason.append(''.join(traceback.TracebackException.from_exception(e).format()))
                     successful = False
 
