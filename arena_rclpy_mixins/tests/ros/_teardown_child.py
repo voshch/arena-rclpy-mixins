@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import pathlib
 import subprocess
@@ -15,6 +16,7 @@ import rclpy.node
 from arena_rclpy_mixins import spin
 from arena_rclpy_mixins.node import ArenaMixinNode
 from arena_rclpy_mixins.spin import create_executor, spin_context, spin_node, start_loop_watchdog
+from example_interfaces.action import Fibonacci
 from std_msgs.msg import String
 from std_srvs.srv import SetBool
 
@@ -49,6 +51,29 @@ class SlowTeardown(Storm):
     async def teardown(self) -> None:
         print("TEARDOWN", flush=True)
         await asyncio.sleep(1.0)
+
+
+class WaitingSetup(ArenaMixinNode):
+    """Waits for an action server that never comes, in a setup its teardown destroys the client of."""
+
+    async def setup(self) -> None:
+        self._action = self.create_action_client_wrapper(Fibonacci, "teardown_never_served")
+        print("READY", flush=True)
+        await self._action.ensure()
+
+    async def teardown(self) -> None:
+        self._action.client.destroy()
+        await asyncio.sleep(1.0)
+        print("TORN DOWN", flush=True)
+
+
+class BrokenWait(ArenaMixinNode):
+    """Loses its action client in the middle of the wait while nothing is stopping."""
+
+    async def setup(self) -> None:
+        action = self.create_action_client_wrapper(Fibonacci, "teardown_never_served")
+        asyncio.get_running_loop().call_later(0.5, action.client.destroy)
+        await action.ensure()
 
 
 class Requester(ArenaMixinNode):
@@ -172,7 +197,7 @@ class Deadline(ArenaMixinNode):
 
 
 class Swallow(ArenaMixinNode):
-    """Setup that swallows its cancellation and returns, leaving the app task waiting forever."""
+    """Setup that swallows its cancellation and returns."""
 
     async def setup(self) -> None:
         print("READY", flush=True)
@@ -180,6 +205,15 @@ class Swallow(ArenaMixinNode):
             await asyncio.sleep(3600)
         except asyncio.CancelledError:
             pass
+
+
+class EndlessTeardown(Storm):
+    """Teardown that swallows every cancellation and goes on."""
+
+    async def teardown(self) -> None:
+        while True:
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.sleep(3600)
 
 
 class Failing(ArenaMixinNode):
@@ -190,6 +224,33 @@ class Failing(ArenaMixinNode):
 
     async def _fail(self) -> None:
         raise RuntimeError("callback failed")
+
+
+class FailingDuringSetup(Failing):
+    """The callback raises while the setup still waits, whose end says whether rclpy was up and the launches still to be killed."""
+
+    _launches_killed = False
+
+    async def setup(self) -> None:
+        await super().setup()
+        try:
+            await asyncio.sleep(3600)
+        finally:
+            print(f"SETUP ENDED ok={rclpy.ok()} launches_killed={self._launches_killed}", flush=True)
+
+    async def kill_launches(self) -> None:
+        self._launches_killed = True
+        await super().kill_launches()
+
+
+class FailingSetup(ArenaMixinNode):
+    """Setup that fails by itself once the stop arrived, before the loop handles it."""
+
+    async def setup(self) -> None:
+        print("READY", flush=True)
+        while not self.stopping:
+            time.sleep(0.01)
+        raise RuntimeError("late setup failure")
 
 
 class Plain(rclpy.node.Node):
@@ -274,6 +335,10 @@ def main() -> None:
         Storm.run_main("teardown_storm")
     elif mode == "async_slow_teardown":
         SlowTeardown.run_main("teardown_slow")
+    elif mode == "async_waiting_setup":
+        WaitingSetup.run_main("teardown_waiting_setup")
+    elif mode == "async_broken_wait":
+        BrokenWait.run_main("teardown_broken_wait")
     elif mode == "async_linger":
         Storm.run_main("teardown_storm")
         print("RETURNED", flush=True)
@@ -294,10 +359,16 @@ def main() -> None:
     elif mode == "watchdog_deadline":
         Deadline.run_main("teardown_deadline")
     elif mode == "async_swallowed_cancel":
-        spin._TEARDOWN_DEADLINE_S = 2.0
         Swallow.run_main("teardown_swallow")
+    elif mode == "async_endless_teardown":
+        spin._TEARDOWN_DEADLINE_S = 2.0
+        EndlessTeardown.run_main("teardown_endless")
     elif mode == "callback_failure":
         Failing.run_main("teardown_callback_failure")
+    elif mode == "callback_failure_during_setup":
+        FailingDuringSetup.run_main("teardown_callback_failure")
+    elif mode == "async_failing_setup":
+        FailingSetup.run_main("teardown_failing_setup")
     elif mode == "sync_events":
         rclpy.init()
         spin_node(Plain(), executor=create_executor())

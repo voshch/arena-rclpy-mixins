@@ -31,7 +31,6 @@ class ArenaMixinNode(ROSParamServer, LifecycleClient, AsyncLifecycleClient, Serv
     """Megaclass composing every arena_rclpy_mixins mixin onto rclpy.node.Node."""
 
     _shutdown_requester: Callable[[str], None] | None = None
-    stopping: bool = False
     TEARDOWN_TIMEOUT_S: float = stop_budget.TEARDOWN_TIMEOUT_S
 
     async def setup(self) -> None:

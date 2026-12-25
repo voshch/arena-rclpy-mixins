@@ -24,6 +24,7 @@ import rclpy.time
 import rclpy.timer
 import rosgraph_msgs.msg
 from rclpy.exceptions import InvalidHandle
+from rclpy.impl.implementation_singleton import rclpy_implementation as _rclpy
 from typing_extensions import Self
 
 from arena_rclpy_mixins.events_executor import DrainingEventsExecutor
@@ -205,6 +206,8 @@ class RateTick(float):
 
 class TimeNode(rclpy.node.Node):
     """Mixin class to provide clock utilities for rclpy nodes."""
+
+    stopping: bool = False
 
     def __init__(self, node_name: str, *args: object, **kwargs: object) -> None:
         super().__init__(node_name, *args, **kwargs)
@@ -395,6 +398,15 @@ class TimeNode(rclpy.node.Node):
             task.cancel()
             raise
 
+    def entity_ready(self, ready: typing.Callable[[], bool]) -> bool:
+        """`ready()` of a ROS entity, cancelling the wait on one the stopping node already destroyed."""
+        try:
+            return ready()
+        except (InvalidHandle, _rclpy.RCLError):
+            if self.stopping:
+                raise asyncio.CancelledError from None
+            raise
+
     async def poll(
         self,
         predicate: typing.Callable[[], bool],
@@ -406,7 +418,7 @@ class TimeNode(rclpy.node.Node):
         loop = asyncio.get_running_loop()
         start = loop.time()
         next_warn = warn_period
-        while not predicate():
+        while not self.entity_ready(predicate):
             await asyncio.sleep(interval)
             elapsed = loop.time() - start
             if elapsed >= next_warn:

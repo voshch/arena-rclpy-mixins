@@ -186,7 +186,7 @@ class AsyncNode(TimeNode, rclpy.node.Node):
     ) -> bool:
         start_time = self.wall_time
         while True:
-            if client.wait_for_service(timeout_sec=interval):
+            if self.entity_ready(functools.partial(client.wait_for_service, timeout_sec=interval)):
                 return True
             if timeout is not None:
                 if (self.wall_time - start_time).to_seconds() >= timeout:
@@ -554,7 +554,7 @@ class ActionClientWrapper(typing.Generic[ActionT, ResultT]):
             return True
         start_time = self._node.wall_time
         interval = 0.1
-        while not self._client.server_is_ready():
+        while not self._node.entity_ready(self._client.server_is_ready):
             if (self._node.wall_time - start_time).to_seconds() >= timeout_sec:
                 return False
             await asyncio.sleep(interval)

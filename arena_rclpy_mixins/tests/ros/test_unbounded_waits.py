@@ -91,3 +91,40 @@ def test_poll_returns_when_predicate_true():
             node.destroy_node()
 
     asyncio.run(main())
+
+
+def _waits():
+    from example_interfaces.action import Fibonacci
+    from example_interfaces.srv import AddTwoInts
+
+    async def service(node, timeout):
+        wrapper = node.create_client_wrapper(AddTwoInts, "never_served")
+        asyncio.get_running_loop().call_later(0.2, node.destroy_client, wrapper.client)
+        await wrapper.ensure(timeout)
+
+    async def action(node, timeout):
+        wrapper = node.create_action_client_wrapper(Fibonacci, "never_served_action")
+        asyncio.get_running_loop().call_later(0.2, wrapper.client.destroy)
+        await wrapper.ensure(timeout)
+
+    return {"service": service, "action": action}
+
+
+@pytest.mark.parametrize("stopping", [True, False])
+@pytest.mark.parametrize("timeout", [None, 20.0])
+@pytest.mark.parametrize("kind", ["service", "action"])
+def test_a_wait_on_a_destroyed_client_is_cancelled_only_while_the_node_stops(kind, timeout, stopping):
+    from rclpy.exceptions import InvalidHandle
+    from rclpy.impl.implementation_singleton import rclpy_implementation
+
+    async def main():
+        node = _make_node("destroyed_client_wait")
+        node.stopping = stopping
+        try:
+            expected = asyncio.CancelledError if stopping else (InvalidHandle, rclpy_implementation.RCLError)
+            with pytest.raises(expected):
+                await _waits()[kind](node, timeout)
+        finally:
+            node.destroy_node()
+
+    asyncio.run(main())

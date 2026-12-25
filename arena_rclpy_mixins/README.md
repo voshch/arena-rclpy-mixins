@@ -52,7 +52,7 @@ class MyNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
 ```
 
 `run_main` (classmethod) is the standard entry point: `def main(): MyNode.run_main()`.
-A program script or console entry reaches that `main` through `entry.run("<package>.<module>")`, which imports only the standard library before it imports the node module, so a SIGINT during the imports or before the node took over signals ends the process quietly with status 0 instead of a `KeyboardInterrupt` traceback.
+A program script or console entry reaches that `main` through `entry.run("<package>.<module>")`, which imports only the standard library before it imports the node module, so a SIGINT during the imports or before the node took over signals ends the process quietly with status 0 instead of a traceback, whatever exception it surfaced as.
 
 ## Async bridge
 
@@ -160,8 +160,8 @@ executor.
 `async_main` initializes rclpy, creates the executor from `create_executor()`
 (`DrainingEventsExecutor` in `events_executor.py`), spins it in a thread-pool worker,
 installs `SIGINT`/`SIGTERM` handlers, calls `node.setup()`, and on shutdown
-sets `node.stopping`, awaits `node.teardown()` (`TEARDOWN_TIMEOUT_S`, 5 s unless
-the node class sets another), stops its launches, cancels pending tasks, and calls
+sets `node.stopping`, cancels a `setup()` that is still running, awaits `node.teardown()`
+(together `TEARDOWN_TIMEOUT_S`, 5 s unless the node class sets another), stops its launches, cancels pending tasks, and calls
 `rclpy.try_shutdown()`. The launches of a node (`EmbeddedLaunchService`) ignore signals
 themselves, so `teardown()` decides in which order they stop. Launches that have not stopped within `LAUNCH_STOP_S` (4 s)
 are SIGKILLed with every other process still below the node and the process groups

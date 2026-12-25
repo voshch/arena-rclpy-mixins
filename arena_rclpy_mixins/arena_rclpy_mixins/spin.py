@@ -317,8 +317,12 @@ async def async_main(
 
     spin_future = loop.run_in_executor(None, _spin)
 
+    setup_task = asyncio.create_task(node.setup())
+
     async def _app() -> None:
-        await node.setup()
+        await asyncio.wait({setup_task})
+        if not node.stopping:
+            setup_task.result()
         await asyncio.Event().wait()
 
     app_task = asyncio.create_task(_app())
@@ -333,6 +337,17 @@ async def async_main(
     teardown_deadline = threading.Timer(_TEARDOWN_DEADLINE_S, _teardown_overrun)
     teardown_deadline.daemon = True
 
+    async def _end_setup() -> None:
+        if not setup_task.done():
+            setup_task.cancel()
+            await asyncio.wait({setup_task}, timeout=CANCEL_S)
+
+    async def _stop_node() -> None:
+        await _end_setup()
+        if setup_task.done() and not setup_task.cancelled() and (error := setup_task.exception()) is not None:
+            node.get_logger().warning(f"setup raised while the node stopped: {error!r}")
+        await node.teardown()
+
     async def _graceful_shutdown(cause: str) -> None:
         if teardown_started.is_set():
             return
@@ -340,7 +355,7 @@ async def async_main(
         teardown_deadline.start()
         node.get_logger().info(f"{cause}, tearing down")
         try:
-            await asyncio.wait_for(node.teardown(), timeout=node.TEARDOWN_TIMEOUT_S)
+            await asyncio.wait_for(_stop_node(), timeout=node.TEARDOWN_TIMEOUT_S)
         except Exception as e:
             node.get_logger().warning(f"teardown raised: {e!r}")
         app_task.cancel()
@@ -392,6 +407,7 @@ async def async_main(
         node.get_logger().error(traceback.format_exc())
         raise
     finally:
+        await _end_setup()
         with contextlib.suppress(Exception):
             await asyncio.wait_for(node.kill_launches(), timeout=LAUNCH_STOP_S)
         _kill_leftovers(node)

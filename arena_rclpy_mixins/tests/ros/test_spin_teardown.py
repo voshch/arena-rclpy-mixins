@@ -33,7 +33,7 @@ def _await_line(proc: subprocess.Popen[str], line: str, deadline: float) -> None
         assert time.monotonic() < deadline, f"child never printed {line}"
 
 
-def _exits_quietly(mode: str, sig: signal.Signals = signal.SIGINT, *, again_after: str | None = None) -> None:
+def _exits_quietly(mode: str, sig: signal.Signals = signal.SIGINT, *, again_after: str | None = None) -> tuple[str, str]:
     proc = subprocess.Popen([sys.executable, str(_CHILD), mode], env=_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         deadline = time.monotonic() + 60.0
@@ -43,11 +43,12 @@ def _exits_quietly(mode: str, sig: signal.Signals = signal.SIGINT, *, again_afte
         if again_after is not None:
             _await_line(proc, again_after, deadline + 60.0)
             proc.send_signal(sig)
-        _, stderr = proc.communicate(timeout=60)
+        stdout, stderr = proc.communicate(timeout=60)
     finally:
         proc.kill()
     assert proc.returncode == 0, stderr
     assert not any(marker in stderr for marker in _NOISE), stderr
+    return stdout, stderr
 
 
 def test_async_main_sigint_is_quiet():
@@ -184,7 +185,7 @@ def test_watchdog_deadline_exits_process():
 
 
 def test_async_main_exits_when_teardown_overruns_its_deadline():
-    proc = subprocess.Popen([sys.executable, str(_CHILD), "async_swallowed_cancel"], env=_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    proc = subprocess.Popen([sys.executable, str(_CHILD), "async_endless_teardown"], env=_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     assert proc.stdout is not None
     try:
         deadline = time.monotonic() + 60.0
@@ -199,10 +200,38 @@ def test_async_main_exits_when_teardown_overruns_its_deadline():
     assert "Thread 0x" in stderr, stderr
 
 
+def test_a_signal_during_setup_ends_it_and_finishes_the_teardown():
+    stdout, _ = _exits_quietly("async_waiting_setup")
+    assert "TORN DOWN" in stdout
+
+
+def test_a_setup_that_swallows_its_cancellation_still_ends():
+    _exits_quietly("async_swallowed_cancel")
+
+
+def test_async_main_reports_an_action_client_that_fails_during_setup():
+    proc = _run("async_broken_wait")
+    assert proc.returncode == 1, proc.stderr
+    assert "Traceback" in proc.stderr, proc.stderr
+    assert "action server is available" in proc.stderr or "InvalidHandle" in proc.stderr, proc.stderr
+
+
 def test_async_main_exits_on_failing_async_callback():
     proc = _run("callback_failure")
     assert proc.returncode == 1, proc.stderr
     assert "callback failed" in proc.stderr
+
+
+def test_a_failing_callback_ends_a_waiting_setup_first():
+    proc = _run("callback_failure_during_setup")
+    assert proc.returncode == 1, proc.stderr
+    assert "callback failed" in proc.stderr
+    assert "SETUP ENDED ok=True launches_killed=False" in proc.stdout, proc.stdout
+
+
+def test_a_setup_that_fails_as_the_stop_arrives_is_named():
+    _, stderr = _exits_quietly("async_failing_setup")
+    assert "late setup failure" in stderr
 
 
 def test_spin_context_swallows_after_shutdown():
