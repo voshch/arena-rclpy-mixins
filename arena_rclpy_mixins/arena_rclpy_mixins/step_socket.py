@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import fcntl
 import os
 import socket
 import stat
@@ -11,7 +12,7 @@ import struct
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future, wait
 from typing import TYPE_CHECKING
 
@@ -45,6 +46,17 @@ def _served(path: str) -> bool:
     finally:
         probe.close()
     return True
+
+
+@contextlib.contextmanager
+def _path_lock(path: str) -> Iterator[None]:
+    """Hold `<path>.<uid>.lock`, under which a user's servers bind and remove the socket file, the lock file stays."""
+    fd = os.open(f"{path}.{os.getuid()}.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 class OnExecutor:
@@ -104,21 +116,30 @@ class StepSocket:
         self._conns: set[socket.socket] = set()
         self._conns_lock = threading.Lock()
         self._closed = False
+        self._takeover_s = takeover_s
         deadline = time.monotonic() + takeover_s
-        while _served(path) and time.monotonic() < deadline:
+        while not self._take(time.monotonic() >= deadline):
             time.sleep(_POLL_S)
-        if _served(path):
-            log_error(f"step link: another server still answers on {path} after {takeover_s:g} s, taking the path over")
-        with contextlib.suppress(FileNotFoundError):
-            if not stat.S_ISSOCK(os.lstat(path).st_mode):
-                raise FileExistsError(errno.EEXIST, "not a socket", path)
-            os.unlink(path)
-        self._listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-        self._listener.bind(path)
-        os.chmod(path, 0o600)
-        self._inode = os.stat(path).st_ino
-        self._listener.listen(4)
         threading.Thread(target=self._accept, name="step_socket", daemon=True).start()
+
+    def _take(self, force: bool) -> bool:
+        """Listen on the path unless another server answers there, with `force` even then."""
+        path = self._path
+        with _path_lock(path):
+            if _served(path):
+                if not force:
+                    return False
+                self._log_error(f"step link: another server still answers on {path} after {self._takeover_s:g} s, taking the path over")
+            with contextlib.suppress(FileNotFoundError):
+                if not stat.S_ISSOCK(os.lstat(path).st_mode):
+                    raise FileExistsError(errno.EEXIST, "not a socket", path)
+                os.unlink(path)
+            self._listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            self._listener.bind(path)
+            os.chmod(path, 0o600)
+            self._inode = os.stat(path).st_ino
+            self._listener.listen(4)
+        return True
 
     def _accept(self) -> None:
         while True:
@@ -158,18 +179,25 @@ class StepSocket:
             self._conns.discard(conn)
 
     def close(self) -> None:
+        with self._conns_lock:
+            if self._closed:
+                return
+            self._closed = True
+            conns, self._conns = self._conns, set()
+        try:
+            with _path_lock(self._path):
+                if os.stat(self._path).st_ino == self._inode:
+                    os.unlink(self._path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            self._log_error(f"step link: cannot remove {self._path}: {exc!r}")
         with contextlib.suppress(OSError):
             self._listener.shutdown(socket.SHUT_RDWR)
         self._listener.close()
-        with self._conns_lock:
-            self._closed = True
-            conns, self._conns = self._conns, set()
         for conn in conns:
             with contextlib.suppress(OSError):
                 conn.shutdown(socket.SHUT_RDWR)
-        with contextlib.suppress(FileNotFoundError):
-            if os.stat(self._path).st_ino == self._inode:
-                os.unlink(self._path)
 
 
 def serve(path: str, step: Callable[[int], float], log_error: Callable[[str], object], takeover_s: float = TAKEOVER_S) -> StepSocket | None:

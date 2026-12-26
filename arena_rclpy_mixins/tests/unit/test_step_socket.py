@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shutil
 import socket
 import struct
 import subprocess
@@ -101,6 +102,132 @@ def test_closing_an_old_server_keeps_the_socket_of_its_successor(tmp_path) -> No
     finally:
         new.close()
     assert not os.path.exists(path)
+
+
+@pytest.fixture
+def slow_unlink(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
+    """The first removal of a file takes half a second, set once it has begun."""
+    begun = threading.Event()
+    unlink = os.unlink
+
+    def slow(path: str) -> None:
+        if not begun.is_set():
+            begun.set()
+            time.sleep(0.5)
+        unlink(path)
+
+    monkeypatch.setattr(os, "unlink", slow)
+    return begun
+
+
+def test_a_successor_that_starts_while_the_old_server_removes_its_file_keeps_its_own(tmp_path, slow_unlink) -> None:
+    path = str(tmp_path / "step.sock")
+    old = StepSocket(path, lambda n: 1.0, print)
+    closing = threading.Thread(target=old.close)
+    closing.start()
+    assert slow_unlink.wait(10.0)
+    new = StepSocket(path, lambda n: 2.0, print)
+    closing.join(10.0)
+    try:
+        assert ask(path, 0) == [(True, 2.0)]
+    finally:
+        new.close()
+
+
+def test_of_two_servers_starting_at_once_the_second_waits_for_the_first(tmp_path, slow_unlink) -> None:
+    path = str(tmp_path / "step.sock")
+    stale = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    stale.bind(path)
+    stale.close()
+    up: list[StepSocket] = []
+    threads = [threading.Thread(target=lambda: up.append(StepSocket(path, float, print, takeover_s=30.0))) for _ in range(2)]
+    threads[0].start()
+    assert slow_unlink.wait(10.0)
+    threads[1].start()
+    threads[0].join(10.0)
+    try:
+        time.sleep(0.5)
+        assert len(up) == 1
+        assert ask(path, 3) == [(True, 3.0)]
+        up[0].close()
+        threads[1].join(10.0)
+        assert len(up) == 2
+        assert ask(path, 4) == [(True, 4.0)]
+    finally:
+        for server in up:
+            server.close()
+
+
+def _lock_file(path: str) -> str:
+    return f"{path}.{os.getuid()}.lock"
+
+
+def _directory_gone(path: str) -> None:
+    shutil.rmtree(os.path.dirname(path))
+
+
+def _lock_unusable(path: str) -> None:
+    os.unlink(_lock_file(path))
+    os.mkdir(_lock_file(path))
+
+
+@pytest.mark.parametrize(("spoil", "logged"), [(_directory_gone, 0), (_lock_unusable, 1)])
+def test_a_server_that_cannot_lock_its_path_still_closes_its_listener_and_connections(tmp_path, spoil, logged: int) -> None:
+    directory = tmp_path / "run"
+    directory.mkdir()
+    path = str(directory / "step.sock")
+    errors: list[str] = []
+    server = StepSocket(path, float, errors.append)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+        client.settimeout(10.0)
+        client.connect(path)
+        client.send(REQUEST.pack(1))
+        assert REPLY.unpack(client.recv(REPLY.size)) == (True, 1.0)
+        spoil(path)
+        server.close()
+        assert client.recv(REPLY.size) == b""
+    deadline = time.monotonic() + 10.0
+    while any(t.name == "step_socket" for t in threading.enumerate()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert [t.name for t in threading.enumerate() if t.name == "step_socket"] == []
+    assert len(errors) == logged
+
+
+def test_a_lock_left_by_another_user_does_not_keep_a_server_from_the_path(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = str(tmp_path / "step.sock")
+    uid = os.getuid()
+    monkeypatch.setattr(os, "getuid", lambda: uid + 1)
+    StepSocket(path, float, print).close()
+    os.chmod(_lock_file(path), 0)
+    monkeypatch.setattr(os, "getuid", lambda: uid)
+    server = StepSocket(path, float, print)
+    try:
+        assert ask(path, 3) == [(True, 3.0)]
+    finally:
+        server.close()
+    assert sorted(os.listdir(tmp_path)) == sorted(f"step.sock.{owner}.lock" for owner in (uid, uid + 1))
+
+
+def test_a_lock_that_is_a_link_gives_no_socket_and_leaves_its_target_alone(tmp_path) -> None:
+    path = str(tmp_path / "step.sock")
+    target = tmp_path / "target"
+    os.symlink(target, _lock_file(path))
+    errors: list[str] = []
+    assert serve(path, float, errors.append) is None
+    assert not target.exists()
+    assert len(errors) == 1 and "cannot serve" in errors[0]
+
+
+def test_a_second_close_leaves_a_successor_alone(tmp_path) -> None:
+    path = str(tmp_path / "step.sock")
+    old = StepSocket(path, lambda n: 1.0, print)
+    old.close()
+    new = StepSocket(path, lambda n: 2.0, print)
+    try:
+        old.close()
+        assert ask(path, 0) == [(True, 2.0)]
+    finally:
+        new.close()
 
 
 def test_closing_a_server_ends_the_connections_it_accepted(tmp_path) -> None:
