@@ -39,3 +39,17 @@ def test_a_failing_import_still_raises(tmp_path):
     _, stderr = program.communicate(timeout=20.0)
     assert program.returncode == 1
     assert "ValueError: broken" in stderr
+
+
+def test_a_sigint_that_surfaces_as_another_exception_ends_the_program_quietly(tmp_path):
+    started = tmp_path / "started"
+    source = f"import pathlib, time\n\ndef main():\n    pathlib.Path({str(started)!r}).touch()\n    try:\n        time.sleep(60)\n    except KeyboardInterrupt:\n        raise RuntimeError('context is not valid')\n"
+    program = _start(tmp_path, "interrupted_node", source)
+    deadline = time.monotonic() + 30.0
+    while not started.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    os.kill(program.pid, signal.SIGINT)
+    _, stderr = program.communicate(timeout=20.0)
+    assert started.exists()
+    assert program.returncode == 0
+    assert stderr == ""

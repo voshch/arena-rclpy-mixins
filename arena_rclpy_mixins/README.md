@@ -37,7 +37,7 @@ Sourced from `__init__.py` plus the submodules it re-exports.
 | `ClassRegistry` | class | Lazy `key -> class` registry with `.register(key)` decorator, cached on first `.get(key)` | Kind-based class lookup (e.g. simulator kind to class) |
 | `FactoryRegistry` | class | Like `ClassRegistry` but factory is called fresh on every `.get(key, *args)` | Per-call factory dispatch |
 | `AsyncFactoryRegistry` | class | Async version of `FactoryRegistry`; `.get()` returns an `Awaitable` | Async factory dispatch |
-| `step_socket` | module | `StepSocket(path, step, log_error)` answers each request for n physics steps on a UNIX seqpacket socket with `step(n)`, on the thread of its connection, and drops a client whose request is not one `REQUEST` record. `OnExecutor(node, step)` is a `step` to serve that runs each request as a guard condition callback on the executor spinning `node`, after the subscriptions ready in the same wait, and fails a waiting request once the node's context shuts down. The socket file is mode 0600. It replaces a stale socket file, waits up to `TAKEOVER_S` (5 s) for a server that still answers on the path, then takes it over, and `close()` ends its accept thread and the connections it accepted and removes the path only while it names its own socket. `serve(path, step, log_error)` gives None with the error logged when the path cannot be served (another user's file, a file that is no socket). `REQUEST` and `REPLY` are the wire structs, `socket_path()` is `/tmp/arena-step-<ROS_DOMAIN_ID>.sock`, `enabled()` is false under `ARENA_STEP_LINK=ros` | The step socket of the MuJoCo and flatsim servers |
+| `step_socket` | module | `StepSocket(path, step, log_error)` answers each request for n physics steps on a UNIX seqpacket socket with `step(n)`, on the thread of its connection, and drops a client whose request is not one `REQUEST` record. `OnExecutor(node, step)` is a `step` to serve that runs each request as a guard condition callback on the executor spinning `node`, after the subscriptions ready in the same wait, and fails a waiting request once the node's context shuts down. The socket file is mode 0600. It replaces a stale socket file, waits up to `TAKEOVER_S` (5 s) for a server that still answers on the path, then takes it over, and `close()` ends its accept thread and the connections it accepted and removes the path only while it names its own socket, before its listener closes. Servers bind and remove the path under a lock on `<path>.<uid>.lock`, a file per user that stays. `serve(path, step, log_error)` gives None with the error logged when the path cannot be served (another user's file, a file that is no socket). `REQUEST` and `REPLY` are the wire structs, `socket_path()` is `/tmp/arena-step-<ROS_DOMAIN_ID>.sock`, `enabled()` is false under `ARENA_STEP_LINK=ros` | The step socket of the MuJoCo and flatsim servers |
 
 ## Mixins and `ArenaMixinNode`
 
@@ -52,7 +52,7 @@ class MyNode(ArenaMixinNode, rclpy.lifecycle.LifecycleNode):
 ```
 
 `run_main` (classmethod) is the standard entry point: `def main(): MyNode.run_main()`.
-A program script or console entry reaches that `main` through `entry.run("<package>.<module>")`, which imports only the standard library before it imports the node module, so a SIGINT during the imports or before the node took over signals ends the process quietly with status 0 instead of a `KeyboardInterrupt` traceback.
+A program script or console entry reaches that `main` through `entry.run("<package>.<module>")`, which imports only the standard library before it imports the node module, so a SIGINT during the imports or before the node took over signals ends the process quietly with status 0 instead of a traceback, whatever exception it surfaced as.
 
 ## Async bridge
 
@@ -160,8 +160,8 @@ executor.
 `async_main` initializes rclpy, creates the executor from `create_executor()`
 (`DrainingEventsExecutor` in `events_executor.py`), spins it in a thread-pool worker,
 installs `SIGINT`/`SIGTERM` handlers, calls `node.setup()`, and on shutdown
-sets `node.stopping`, awaits `node.teardown()` (`TEARDOWN_TIMEOUT_S`, 5 s unless
-the node class sets another), stops its launches, cancels pending tasks, and calls
+sets `node.stopping`, cancels a `setup()` that is still running, awaits `node.teardown()`
+(together `TEARDOWN_TIMEOUT_S`, 5 s unless the node class sets another), stops its launches, cancels pending tasks, and calls
 `rclpy.try_shutdown()`. The launches of a node (`EmbeddedLaunchService`) ignore signals
 themselves, so `teardown()` decides in which order they stop. Launches that have not stopped within `LAUNCH_STOP_S` (4 s)
 are SIGKILLed with every other process still below the node and the process groups
