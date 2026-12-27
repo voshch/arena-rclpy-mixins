@@ -3,14 +3,18 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
+import dataclasses
 import functools
 import inspect
 import os
+import re
 import traceback
 import typing
 import warnings
 
 import launch
+import launch.event_handlers
+import launch.events.process
 import launch.launch_service
 import launch_ros.actions
 import rclpy.action
@@ -37,6 +41,52 @@ def tf_remaps(node: rclpy.node.Node) -> list[tuple[str, str]]:
     return [(topic, resolved) for topic in TF_TOPICS if (resolved := node.resolve_topic_name(topic)) != topic]
 
 
+@dataclasses.dataclass(frozen=True)
+class ProcessCrash:
+    """A launched process that ended by itself with an error code or a signal."""
+
+    name: str
+    code: int
+    error: str = ""
+
+    def __str__(self) -> str:
+        return f"{self.name} exited with code {self.code}{self.error and f' ({self.error})'}"
+
+
+class _LaunchWatch:
+    """Notes which processes of a launch crash, each with the last error it printed."""
+
+    _ERROR = re.compile(r"^(?:[\w.]+\.)?\w*(?:Error|Exception)\b|^\s*what\(\):")
+
+    def __init__(self) -> None:
+        self.crashes: list[ProcessCrash] = []
+        self.crashed = asyncio.Event()
+        self._errors: dict[str, str] = {}
+
+    def handlers(self) -> list[launch.actions.RegisterEventHandler]:
+        return [
+            launch.actions.RegisterEventHandler(launch.event_handlers.OnProcessExit(on_exit=self._on_exit)),
+            launch.actions.RegisterEventHandler(launch.event_handlers.OnProcessIO(on_stderr=self._on_stderr)),
+        ]
+
+    def _on_stderr(self, event: launch.events.process.ProcessIO) -> None:
+        name = event.process_name
+        for line in event.text.decode(errors="replace").splitlines():
+            if self._ERROR.match(line):
+                self._errors[name] = line.strip()
+            elif line[:1].isspace() and self._errors.get(name, "").endswith(":"):
+                self._errors[name] += f" {line.strip()}"
+
+    def _on_exit(self, event: launch.events.process.ProcessExited, context: launch.LaunchContext) -> None:
+        if event.returncode != 0 and not context.is_shutdown:
+            self.crashes.append(ProcessCrash(event.process_name, event.returncode, self._errors.get(event.process_name, "")))
+            self.crashed.set()
+
+
+class ProcessCrashed(RuntimeError):
+    """A process of a launch crashed while something waited for it."""
+
+
 class LaunchHandle:
     """Handle to a running LaunchService, with graceful teardown.
 
@@ -45,10 +95,31 @@ class LaunchHandle:
     shutdown() emits the Shutdown event so they are terminated properly.
     """
 
-    def __init__(self, service: launch.LaunchService, task: asyncio.Task) -> None:
+    def __init__(self, service: launch.LaunchService, task: asyncio.Task, watch: _LaunchWatch | None = None) -> None:
         self.task = task
         self._service = service
         self._shutdown_started = False
+        self._watch = _LaunchWatch() if watch is None else watch
+
+    @property
+    def crashes(self) -> tuple[ProcessCrash, ...]:
+        """The processes that crashed while the launch was not shutting down."""
+        return tuple(self._watch.crashes)
+
+    async def unless_crashed(self, work: typing.Coroutine[typing.Any, typing.Any, T]) -> T:
+        """The result of work, which is cancelled with a ProcessCrashed once a process of the launch crashes."""
+        task = asyncio.ensure_future(work)
+        crash = asyncio.ensure_future(self._watch.crashed.wait())
+        try:
+            await asyncio.wait({task, crash}, return_when=asyncio.FIRST_COMPLETED)
+            if not task.done():
+                raise ProcessCrashed(", ".join(map(str, self.crashes)))
+            return task.result()
+        finally:
+            crash.cancel()
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     def __await__(self) -> typing.Generator[typing.Any, None, int]:
         """Await the launch to completion (e.g. until its process exits)."""
@@ -135,11 +206,13 @@ class AsyncLaunchManager:
         self.active_launches: set[LaunchHandle] = set()
 
     async def launch_description(self, description: launch.LaunchDescription) -> LaunchHandle:
+        watch = _LaunchWatch()
         ls = EmbeddedLaunchService(noninteractive=True)
         IsolatedEnvironmentContext.adopt(ls.context)
         ls.include_launch_description(
             launch.LaunchDescription(
                 [
+                    *watch.handlers(),
                     launch.actions.SetLaunchConfiguration('sigterm_timeout', str(LAUNCH_SIGTERM_S)),
                     launch.actions.SetLaunchConfiguration('sigkill_timeout', str(LAUNCH_SIGKILL_S)),
                     description,
@@ -151,7 +224,7 @@ class AsyncLaunchManager:
         task = asyncio.create_task(ls.run_async())
         await asyncio.sleep(0)
         loop.set_exception_handler(exception_handler)
-        handle = LaunchHandle(ls, task)
+        handle = LaunchHandle(ls, task, watch)
         self.active_launches.add(handle)
         task.add_done_callback(lambda _: self.active_launches.discard(handle))
         return handle
