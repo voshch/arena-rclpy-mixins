@@ -209,6 +209,14 @@ def test_a_setup_that_swallows_its_cancellation_still_ends():
     _exits_quietly("async_swallowed_cancel")
 
 
+def test_nested_cleanups_that_wait_forever_end_within_the_stop_budget():
+    from arena_rclpy_mixins.stop_budget import stop_budget_s
+
+    start = time.monotonic()
+    _exits_quietly("async_nested_cleanup")
+    assert time.monotonic() - start < stop_budget_s()
+
+
 def test_async_main_reports_an_action_client_that_fails_during_setup():
     proc = _run("async_broken_wait")
     assert proc.returncode == 1, proc.stderr

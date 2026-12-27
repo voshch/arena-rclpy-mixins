@@ -18,7 +18,7 @@ import threading
 import time
 import traceback
 import typing
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 
 import rclpy
 import rclpy.executors
@@ -38,6 +38,7 @@ if typing.TYPE_CHECKING:
 _LOOP_STALL_S = 10.0
 _LOOP_BEAT_S = 1.0
 _TEARDOWN_DEADLINE_S = 120.0
+_CANCEL_AGAIN_S = 0.1
 _CALLBACK_ERROR_REPEAT_S = 1.0
 
 
@@ -216,6 +217,22 @@ def _kill_leftovers(node: ArenaMixinNode) -> None:
         node.get_logger().warning(f"killed {len(killed)} process(es) left after the launches stopped: {', '.join(killed)}")
 
 
+async def _cancel_all(tasks: Iterable[asyncio.Task]) -> None:
+    """Cancel the tasks, giving their cleanup half of CANCEL_S and cancelling what it still waits on in the other half."""
+    left = set(tasks)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    pause = CANCEL_S / 2
+    while left and loop.time() - start < CANCEL_S:
+        for task in left:
+            task.cancel()
+        done, left = await asyncio.wait(left, timeout=pause)
+        for task in done:
+            if not task.cancelled():
+                task.exception()
+        pause = _CANCEL_AGAIN_S
+
+
 def _suppress_shutdown_noise(loop: asyncio.AbstractEventLoop, context: dict) -> None:
     exc = context.get("exception")
     if isinstance(exc, asyncio.InvalidStateError):
@@ -354,10 +371,13 @@ async def async_main(
         teardown_started.set()
         teardown_deadline.start()
         node.get_logger().info(f"{cause}, tearing down")
-        try:
-            await asyncio.wait_for(_stop_node(), timeout=node.TEARDOWN_TIMEOUT_S)
-        except Exception as e:
-            node.get_logger().warning(f"teardown raised: {e!r}")
+        stopped = asyncio.create_task(_stop_node())
+        await asyncio.wait({stopped}, timeout=node.TEARDOWN_TIMEOUT_S)
+        if not stopped.done():
+            stopped.cancel()
+            node.get_logger().warning(f"teardown did not finish within {node.TEARDOWN_TIMEOUT_S:.0f}s, going on without it")
+        elif not stopped.cancelled() and (error := stopped.exception()) is not None:
+            node.get_logger().warning(f"teardown raised: {error!r}")
         app_task.cancel()
 
     def _begin_shutdown(cause: str) -> None:
@@ -414,11 +434,7 @@ async def async_main(
 
         current = asyncio.current_task()
         pending = [t for t in asyncio.all_tasks(loop) if t is not current and not t.done()]
-        for task in pending:
-            task.cancel()
-        if pending:
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=CANCEL_S)
+        await _cancel_all(pending)
 
         await loop.run_in_executor(None, executor.shutdown)
         with contextlib.suppress(Exception):

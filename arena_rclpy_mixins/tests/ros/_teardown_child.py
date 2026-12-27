@@ -207,6 +207,22 @@ class Swallow(ArenaMixinNode):
             pass
 
 
+class NestedCleanup(ArenaMixinNode):
+    """Setup whose nested cleanups each wait for an answer that never comes."""
+
+    async def setup(self) -> None:
+        print("READY", flush=True)
+        await self._wait(12)
+
+    async def _wait(self, depth: int) -> None:
+        try:
+            if depth:
+                await self._wait(depth - 1)
+            await asyncio.sleep(3600)
+        finally:
+            await asyncio.sleep(60)
+
+
 class EndlessTeardown(Storm):
     """Teardown that swallows every cancellation and goes on."""
 
@@ -360,6 +376,8 @@ def main() -> None:
         Deadline.run_main("teardown_deadline")
     elif mode == "async_swallowed_cancel":
         Swallow.run_main("teardown_swallow")
+    elif mode == "async_nested_cleanup":
+        NestedCleanup.run_main("teardown_nested")
     elif mode == "async_endless_teardown":
         spin._TEARDOWN_DEADLINE_S = 2.0
         EndlessTeardown.run_main("teardown_endless")
