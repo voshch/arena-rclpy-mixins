@@ -131,12 +131,12 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aiomonitor", specifier = ">=0.7.1" },
+    { name = "aiomonitor", specifier = "~=0.7.1" },
     { name = "attrs" },
-    { name = "hypothesis", marker = "extra == 'test'" },
-    { name = "pytest", marker = "extra == 'test'", specifier = ">=7" },
-    { name = "pyyaml" },
-    { name = "typing-extensions" },
+    { name = "hypothesis", marker = "extra == 'test'", specifier = "~=6.177" },
+    { name = "pytest", marker = "extra == 'test'", specifier = "~=9.2" },
+    { name = "pyyaml", specifier = ">=6.0,<7" },
+    { name = "typing-extensions", specifier = "~=4.16" },
 ]
 provides-extras = ["test"]
 
