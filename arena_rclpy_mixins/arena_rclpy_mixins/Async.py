@@ -57,11 +57,23 @@ class _LaunchWatch:
     """Notes which processes of a launch crash, each with the last error it printed."""
 
     _ERROR = re.compile(r"^(?:[\w.]+\.)?\w*(?:Error|Exception)\b|^\s*what\(\):")
+    _LATE_OUTPUT_S = 2.0
 
     def __init__(self) -> None:
-        self.crashes: list[ProcessCrash] = []
+        self._ended: list[tuple[str, int]] = []
         self.crashed = asyncio.Event()
         self._errors: dict[str, str] = {}
+
+    @property
+    def crashes(self) -> list[ProcessCrash]:
+        return [ProcessCrash(name, code, self._errors.get(name, "")) for name, code in self._ended]
+
+    async def explained(self) -> None:
+        """Wait until every crash has the error it printed, which launch can hand over after the exit."""
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(self._LATE_OUTPUT_S):
+                while any(crash.error[-1:] in ("", ":") for crash in self.crashes):
+                    await asyncio.sleep(0.02)
 
     def handlers(self) -> list[launch.actions.RegisterEventHandler]:
         return [
@@ -79,7 +91,7 @@ class _LaunchWatch:
 
     def _on_exit(self, event: launch.events.process.ProcessExited, context: launch.LaunchContext) -> None:
         if event.returncode != 0 and not context.is_shutdown:
-            self.crashes.append(ProcessCrash(event.process_name, event.returncode, self._errors.get(event.process_name, "")))
+            self._ended.append((event.process_name, event.returncode))
             self.crashed.set()
 
 
@@ -113,6 +125,7 @@ class LaunchHandle:
         try:
             await asyncio.wait({task, crash}, return_when=asyncio.FIRST_COMPLETED)
             if not task.done():
+                await self._watch.explained()
                 raise ProcessCrashed(", ".join(map(str, self.crashes)))
             return task.result()
         finally:

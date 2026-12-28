@@ -77,6 +77,41 @@ def test_a_crash_ends_what_waits_for_the_launch_and_names_the_last_error() -> No
     assert asyncio.run(main())
 
 
+def test_the_error_a_crash_printed_is_named_although_it_arrives_after_the_exit() -> None:
+    from types import SimpleNamespace
+
+    from arena_rclpy_mixins.Async import LaunchHandle, ProcessCrashed, _LaunchWatch
+
+    async def main() -> None:
+        watch = _LaunchWatch()
+        handle = LaunchHandle(None, asyncio.ensure_future(asyncio.sleep(0)), watch)
+
+        async def end() -> None:
+            watch._on_exit(SimpleNamespace(process_name="late", returncode=1), SimpleNamespace(is_shutdown=False))
+            for text in (b"RuntimeError: cannot load:\n", b"\tsize mismatch\n"):
+                await asyncio.sleep(0.1)
+                watch._on_stderr(SimpleNamespace(process_name="late", text=text))
+
+        ending = asyncio.ensure_future(end())
+        with pytest.raises(ProcessCrashed, match=r"late exited with code 1 \(RuntimeError: cannot load: size mismatch\)"):
+            await handle.unless_crashed(asyncio.sleep(60))
+        await ending
+
+    asyncio.run(main())
+
+
+def test_a_crash_without_a_word_is_still_reported() -> None:
+    from arena_rclpy_mixins.Async import ProcessCrashed
+
+    async def main() -> None:
+        handle = await _launched("exit 4")
+        async with asyncio.timeout(20.0):
+            with pytest.raises(ProcessCrashed, match="exited with code 4$"):
+                await handle.unless_crashed(asyncio.sleep(60))
+
+    asyncio.run(main())
+
+
 def test_without_a_crash_the_result_and_the_error_of_the_work_come_through() -> None:
     async def main() -> None:
         async def answer() -> int:
