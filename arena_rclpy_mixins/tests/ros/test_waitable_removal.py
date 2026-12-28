@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 import typing
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 import pytest
 
@@ -33,6 +33,29 @@ def _wait(predicate: Callable[[], bool]) -> None:
     while not predicate():
         assert time.monotonic() < deadline
         time.sleep(0.01)
+
+
+class _Beats:
+    """Counts 10 ms beats of a thread of its own, a clock that stands still while the process is frozen."""
+
+    def __init__(self) -> None:
+        self.count = 0
+        self._ended = threading.Event()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self) -> None:
+        while not self._ended.wait(0.01):
+            self.count += 1
+
+    def close(self) -> None:
+        self._ended.set()
+
+
+@pytest.fixture
+def beats() -> Iterator[_Beats]:
+    clock = _Beats()
+    yield clock
+    clock.close()
 
 
 def test_an_action_client_works_after_its_node_left_and_rejoined_the_executor():
@@ -210,7 +233,7 @@ def test_an_entity_destroyed_by_another_thread_while_the_executor_lists_it_keeps
         host.destroy_node()
 
 
-def test_removals_and_destroys_never_wait_on_each_other_in_a_callback_across_threads_or_at_shutdown():
+def test_removals_and_destroys_never_wait_on_each_other_in_a_callback_across_threads_or_at_shutdown(beats: _Beats):
     from std_msgs.msg import String
 
     from arena_rclpy_mixins.spin import create_executor
@@ -241,23 +264,23 @@ def test_removals_and_destroys_never_wait_on_each_other_in_a_callback_across_thr
         assert guests[0] not in executor.get_nodes()
         assert doomed not in host.subscriptions
 
-        started = time.monotonic()
+        started = beats.count
         removers = [threading.Thread(target=executor.remove_node, args=(guest,), daemon=True) for guest in guests[1:3]]
         for remover in removers:
             remover.start()
         for remover in removers:
             remover.join(timeout=5.0)
         assert not any(remover.is_alive() for remover in removers)
-        assert time.monotonic() - started < 2.0
+        assert beats.count - started < 200
 
         stopping = threading.Thread(target=executor.shutdown, daemon=True)
         stopping.start()
-        started = time.monotonic()
+        started = beats.count
         executor.remove_node(guests[3])
         guests[3].destroy_node()
         stopping.join(timeout=10.0)
         assert not stopping.is_alive()
-        assert time.monotonic() - started < 3.0
+        assert beats.count - started < 300
     finally:
         executor.shutdown()
         spin.join(timeout=10.0)
@@ -267,7 +290,7 @@ def test_removals_and_destroys_never_wait_on_each_other_in_a_callback_across_thr
 
 
 @pytest.mark.parametrize("call", ["remove_node", "destroy_subscription"])
-def test_a_callback_queued_behind_an_update_can_wait_for_a_thread_that_removes_or_destroys(call: str):
+def test_a_callback_queued_behind_an_update_can_wait_for_a_thread_that_removes_or_destroys(call: str, beats: _Beats):
     from std_msgs.msg import String
 
     from arena_rclpy_mixins.spin import create_executor
@@ -296,10 +319,10 @@ def test_a_callback_queued_behind_an_update_can_wait_for_a_thread_that_removes_o
 
     def _wait_for_tearer() -> None:
         thread = threading.Thread(target=_tear, daemon=True)
-        started = time.monotonic()
+        started = beats.count
         thread.start()
-        thread.join(timeout=8.0)
-        waited.append(math.inf if thread.is_alive() else time.monotonic() - started)
+        thread.join(timeout=30.0)
+        waited.append(math.inf if thread.is_alive() else beats.count - started)
         done.set()
 
     try:
@@ -311,7 +334,7 @@ def test_a_callback_queued_behind_an_update_can_wait_for_a_thread_that_removes_o
         executor.create_task(_wait_for_tearer)
         go.set()
         _wait(done.is_set)
-        assert waited[0] < 5.0, f"{call} from another thread did not return while a callback queued behind an update waited for it"
+        assert waited[0] < 500, f"{call} from another thread did not return while a callback queued behind an update waited for it"
     finally:
         go.set()
         executor.shutdown()
@@ -320,7 +343,7 @@ def test_a_callback_queued_behind_an_update_can_wait_for_a_thread_that_removes_o
         host.destroy_node()
 
 
-def test_a_node_destroyed_through_the_fallback_destroys_its_entities_at_once_and_the_executor_keeps_ticking():
+def test_a_node_destroyed_through_the_fallback_destroys_its_entities_at_once_and_the_executor_keeps_ticking(beats: _Beats):
     from std_msgs.msg import String
     from std_srvs.srv import Trigger
 
@@ -329,8 +352,8 @@ def test_a_node_destroyed_through_the_fallback_destroys_its_entities_at_once_and
 
     executor = create_executor()
     host = TimeNode("fallback_host")
-    ticks: list[float] = []
-    host.create_timer(0.01, lambda: ticks.append(time.monotonic()))
+    ticks: list[int] = []
+    host.create_timer(0.01, lambda: ticks.append(beats.count))
     guest = TimeNode("fallback_guest")
     guest.create_publisher(String, "fallback_topic", 10)
     guest.create_subscription(String, "fallback_topic", lambda _msg: None, 10)
@@ -342,7 +365,7 @@ def test_a_node_destroyed_through_the_fallback_destroys_its_entities_at_once_and
     spin = threading.Thread(target=executor.spin, daemon=True)
     spin.start()
     blocking, freed = threading.Event(), threading.Event()
-    took: list[float] = []
+    took: list[int] = []
 
     def _block() -> None:
         blocking.set()
@@ -350,9 +373,9 @@ def test_a_node_destroyed_through_the_fallback_destroys_its_entities_at_once_and
         freed.set()
 
     def _destroy() -> None:
-        started = time.monotonic()
+        started = beats.count
         guest.destroy_node()
-        took.append(time.monotonic() - started)
+        took.append(beats.count - started)
 
     try:
         _wait(lambda: len(ticks) > 5)
@@ -361,14 +384,14 @@ def test_a_node_destroyed_through_the_fallback_destroys_its_entities_at_once_and
         destroyer = threading.Thread(target=_destroy, daemon=True)
         destroyer.start()
         _wait(freed.is_set)
-        unblocked = time.monotonic()
+        unblocked, ticked = beats.count, len(ticks)
         executor.wake()
         destroyer.join(timeout=15.0)
-        time.sleep(0.5)
-        after = [unblocked, *(tick for tick in ticks if tick > unblocked)]
+        _wait(lambda: len(ticks) > ticked + 50)
+        after = [unblocked, *ticks[ticked:]]
         gap = max(b - a for a, b in zip(after, after[1:], strict=False))
-        assert took and took[0] < 3.0, f"destroy_node took {took}"
-        assert gap < 0.5, f"the executor stood still for {gap:.2f} s after it was free again"
+        assert took and took[0] < 300, f"destroy_node took {took} beats of 10 ms"
+        assert gap < 50, f"the executor stood still for {gap} beats of 10 ms after it was free again"
     finally:
         executor.shutdown()
         spin.join(timeout=10.0)

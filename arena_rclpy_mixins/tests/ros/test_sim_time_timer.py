@@ -140,7 +140,13 @@ def test_service_keeps_answering_while_a_sim_clock_timer_outruns_its_period() ->
     driver = rclpy.node.Node("sim_timer_overrun_driver")
     clock = driver.create_publisher(Clock, "/clock", 10)
     client = driver.create_client(Trigger, "/sim_timer_overrun/ping")
-    node.create_timer(0.05, lambda: time.sleep(0.3))
+    dispatched: list[float] = []
+
+    def _slow() -> None:
+        dispatched.append(time.monotonic())
+        time.sleep(0.3)
+
+    node.create_timer(0.05, _slow)
     for _ in range(3):
         node.create_timer(0.05, lambda: None)
     node.create_service(Trigger, "/sim_timer_overrun/ping", lambda _req, res: res)
@@ -164,16 +170,16 @@ def test_service_keeps_answering_while_a_sim_clock_timer_outruns_its_period() ->
         assert client.wait_for_service(timeout_sec=10.0), "the node never offered its service"
         ticker.start()
         cpu, wall = time.process_time(), time.monotonic()
-        latencies = []
+        waited = []
         for _ in range(20):
-            start = time.monotonic()
+            before = len(dispatched)
             future = client.call_async(Trigger.Request())
             driver_executor.spin_until_future_complete(future, timeout_sec=5.0)
             assert future.done(), "the service stopped answering"
-            latencies.append(time.monotonic() - start)
+            waited.append(len(dispatched) - before)
             time.sleep(0.2)
         assert (time.process_time() - cpu) / (time.monotonic() - wall) < 0.2, "repeated timer dispatches kept the process busy"
-        assert max(latencies) < 2.0, f"the slowest answer took {max(latencies):.2f} s"
+        assert max(waited) <= 6, f"the timer ran {max(waited)} times before an answer"
     finally:
         stop.set()
         executor.shutdown()

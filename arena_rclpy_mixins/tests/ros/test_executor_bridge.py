@@ -145,6 +145,7 @@ def test_async_service_error_stops_events_executor_spin():
         try:
             assert await client.ensure(timeout_sec=30.0)
             assert await client.call_timeout(Trigger.Request()) is None
+            await asyncio.to_thread(thread.join, 30.0)
             assert [str(e) for e in errors] == ["handler failed"]
         finally:
             executor.shutdown()
