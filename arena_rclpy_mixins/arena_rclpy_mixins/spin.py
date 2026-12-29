@@ -21,6 +21,7 @@ import typing
 from collections.abc import Callable, Iterable, Iterator, Sequence
 
 import rclpy
+import rclpy.context
 import rclpy.executors
 import rclpy.node
 import rclpy.signals
@@ -233,11 +234,12 @@ async def _cancel_all(tasks: Iterable[asyncio.Task]) -> None:
         pause = _CANCEL_AGAIN_S
 
 
-def _suppress_shutdown_noise(loop: asyncio.AbstractEventLoop, context: dict) -> None:
+def _suppress_shutdown_noise(ros: rclpy.context.Context, loop: asyncio.AbstractEventLoop, context: dict) -> None:
+    """Exception handler of the event loop, runs inside garbage collection too and so never takes the lock of `ros`."""
     exc = context.get("exception")
     if isinstance(exc, asyncio.InvalidStateError):
         return
-    if not rclpy.ok():
+    if ros.handle is None or not ros.handle.ok():
         if isinstance(exc, AssertionError | InvalidHandle | _rclpy.RCLError):
             return
         if isinstance(exc, OSError) and exc.errno == errno.EBADF:
@@ -309,7 +311,7 @@ async def async_main(
     """Standard rclpy+asyncio entry: build node, spin in worker, await forever, tear down, and return whether the graceful teardown ran."""
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     loop = asyncio.get_running_loop()
-    loop.set_exception_handler(_suppress_shutdown_noise)
+    loop.set_exception_handler(functools.partial(_suppress_shutdown_noise, rclpy.get_default_context()))
 
     node = node_factory()
     node.event_loop = loop

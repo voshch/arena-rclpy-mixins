@@ -243,6 +243,12 @@ def test_a_setup_that_fails_as_the_stop_arrives_is_named():
     assert "late setup failure" in stderr
 
 
+def test_a_lost_failure_collected_under_the_context_lock_is_logged():
+    proc = _run("async_lost_failure")
+    assert proc.returncode == 0, proc.stderr
+    assert "lost failure" in proc.stderr
+
+
 def test_spin_context_swallows_after_shutdown():
     proc = _run("sync_late")
     assert proc.returncode == 0, proc.stderr
