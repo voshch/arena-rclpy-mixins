@@ -192,9 +192,10 @@ def test_an_entity_destroyed_by_another_thread_while_the_executor_lists_it_keeps
         victim = self.victim
         if victim is not None and victim in entities and spinner and threading.get_ident() == spinner[0]:
             self.victim = None
-            self.tearer = threading.Thread(target=_tear, args=(self, victim), daemon=True)
-            self.tearer.start()
-            self.tearer.join(timeout=1.5 if path == "destroy_entity" else 0.5)
+            tearer = threading.Thread(target=_tear, args=(self, victim), daemon=True)
+            tearer.start()
+            self.tearer = tearer
+            tearer.join(timeout=1.5 if path == "destroy_entity" else 0.5)
         return entities
 
     base = TimeNode if path == "destroy_entity" else rclpy.node.Node
