@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import os
 import pathlib
 import subprocess
 import sys
+import threading
 import time
 import traceback
 
@@ -277,6 +279,29 @@ class FailingSetup(ArenaMixinNode):
         raise RuntimeError("late setup failure")
 
 
+class LostFailure(ArenaMixinNode):
+    """Drops a failed future in a reference cycle and collects it while the context lock is held."""
+
+    def _collect(self) -> None:
+        with self.context._lock:
+            gc.collect()
+
+    async def setup(self) -> None:
+        gc.disable()
+        failed = asyncio.get_running_loop().create_future()
+        failed.set_exception(ValueError("lost failure"))
+        lost: list[object] = [failed]
+        lost.append(lost)
+        del failed, lost
+        collecting = threading.Thread(target=self._collect, daemon=True)
+        collecting.start()
+        collecting.join(10.0)
+        if collecting.is_alive():
+            os._exit(9)
+        gc.enable()
+        self.request_shutdown("collected")
+
+
 class Plain(rclpy.node.Node):
     """Plain node with a timer, publishers and a service."""
 
@@ -397,6 +422,8 @@ def main() -> None:
         FailingDuringSetup.run_main("teardown_callback_failure")
     elif mode == "async_failing_setup":
         FailingSetup.run_main("teardown_failing_setup")
+    elif mode == "async_lost_failure":
+        LostFailure.run_main("teardown_lost_failure")
     elif mode == "sync_events":
         rclpy.init()
         spin_node(Plain(), executor=create_executor())

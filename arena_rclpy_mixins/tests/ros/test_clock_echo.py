@@ -6,6 +6,8 @@ import rclpy
 from rosgraph_msgs.msg import Clock
 from std_msgs.msg import String
 
+_END = "end of tick"
+
 
 class _Rig:
     def __init__(self, name: str, min_interval_s: float) -> None:
@@ -37,9 +39,9 @@ class _Rig:
         count = len(self.ticks)
         self.clock.publish(Clock(clock=Time.from_float(seconds).to_msg()))
         self._settle(lambda: len(self.ticks) > count)
-        end = time.monotonic() + 0.1
-        while time.monotonic() < end:
-            rclpy.spin_once(self.node, timeout_sec=0.02)
+        self.echo.publisher.publish(String(data=_END))
+        self._settle(lambda: _END in self.seen)
+        self.seen.remove(_END)
 
     def close(self) -> None:
         self.echo.close()

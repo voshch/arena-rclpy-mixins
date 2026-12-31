@@ -33,20 +33,23 @@ def _await_line(proc: subprocess.Popen[str], line: str, deadline: float) -> None
         assert time.monotonic() < deadline, f"child never printed {line}"
 
 
-def _exits_quietly(mode: str, sig: signal.Signals = signal.SIGINT, *, again_after: str | None = None) -> tuple[str, str]:
+def _exits_quietly(mode: str, sig: signal.Signals = signal.SIGINT, *, again_after: str | None = None, within: float | None = None) -> tuple[str, str]:
     proc = subprocess.Popen([sys.executable, str(_CHILD), mode], env=_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         deadline = time.monotonic() + 60.0
         _await_line(proc, "READY", deadline)
         time.sleep(0.5)
+        start = time.monotonic()
         proc.send_signal(sig)
         if again_after is not None:
             _await_line(proc, again_after, deadline + 60.0)
             proc.send_signal(sig)
         stdout, stderr = proc.communicate(timeout=60)
+        took = time.monotonic() - start
     finally:
         proc.kill()
     assert proc.returncode == 0, stderr
+    assert within is None or took < within, stderr
     assert not any(marker in stderr for marker in _NOISE), stderr
     return stdout, stderr
 
@@ -212,9 +215,7 @@ def test_a_setup_that_swallows_its_cancellation_still_ends():
 def test_nested_cleanups_that_wait_forever_end_within_the_stop_budget():
     from arena_rclpy_mixins.stop_budget import stop_budget_s
 
-    start = time.monotonic()
-    _exits_quietly("async_nested_cleanup")
-    assert time.monotonic() - start < stop_budget_s()
+    _exits_quietly("async_nested_cleanup", within=stop_budget_s())
 
 
 def test_async_main_reports_an_action_client_that_fails_during_setup():
@@ -246,6 +247,12 @@ def test_a_failing_callback_ends_a_waiting_setup_first():
 def test_a_setup_that_fails_as_the_stop_arrives_is_named():
     _, stderr = _exits_quietly("async_failing_setup")
     assert "late setup failure" in stderr
+
+
+def test_a_lost_failure_collected_under_the_context_lock_is_logged():
+    proc = _run("async_lost_failure")
+    assert proc.returncode == 0, proc.stderr
+    assert "lost failure" in proc.stderr
 
 
 def test_spin_context_swallows_after_shutdown():

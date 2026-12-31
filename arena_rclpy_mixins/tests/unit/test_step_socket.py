@@ -65,12 +65,19 @@ def test_step_socket_replaces_a_stale_socket_file(tmp_path) -> None:
 def test_a_new_server_waits_for_the_old_one_to_close(tmp_path) -> None:
     path = str(tmp_path / "step.sock")
     old = StepSocket(path, lambda n: 1.0, print)
-    threading.Timer(0.3, old.close).start()
     errors: list[str] = []
-    start = time.monotonic()
-    new = StepSocket(path, lambda n: 2.0, errors.append)
+    servers: list[StepSocket] = []
+    starting = threading.Thread(target=lambda: servers.append(StepSocket(path, lambda n: 2.0, errors.append, takeover_s=60.0)))
+    starting.start()
+    starting.join(0.3)
     try:
-        assert time.monotonic() - start >= 0.3
+        assert servers == []
+        assert ask(path, 0) == [(True, 1.0)]
+    finally:
+        old.close()
+        starting.join(30.0)
+    (new,) = servers
+    try:
         assert ask(path, 0) == [(True, 2.0)]
     finally:
         new.close()
