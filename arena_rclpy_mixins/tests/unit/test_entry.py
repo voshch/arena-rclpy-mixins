@@ -53,3 +53,22 @@ def test_a_sigint_that_surfaces_as_another_exception_ends_the_program_quietly(tm
     assert started.exists()
     assert program.returncode == 0
     assert stderr == ""
+
+
+def test_the_exit_waits_for_pools_runs_atexit_and_flushes_without_the_native_finalization(tmp_path):
+    written = tmp_path / "written"
+    source = (
+        "import atexit, concurrent.futures, ctypes, pathlib, time\n\n"
+        f"written = pathlib.Path({str(written)!r})\nlibc = ctypes.CDLL(None)\n\n"
+        "def late():\n    time.sleep(1.0)\n    written.write_text('pool')\n\n"
+        "def main():\n"
+        "    libc.__cxa_atexit(libc.abort, None, None)\n"
+        "    atexit.register(lambda: print('atexit', written.read_text()))\n"
+        "    concurrent.futures.ThreadPoolExecutor().submit(late)\n"
+        "    libc.puts(b'native')\n"
+        "    return 3\n"
+    )
+    (tmp_path / "pool_node.py").write_text(source)
+    program = subprocess.run([sys.executable, "-c", _PROGRAM, str(tmp_path), "pool_node"], capture_output=True, text=True, timeout=20.0, check=False)
+    assert program.returncode == 3, program.stderr
+    assert sorted(program.stdout.splitlines()) == ["atexit pool", "native"]

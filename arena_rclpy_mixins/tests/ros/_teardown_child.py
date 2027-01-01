@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ctypes
 import gc
 import os
 import pathlib
@@ -17,7 +18,7 @@ import rclpy
 import rclpy.node
 from arena_rclpy_mixins import spin
 from arena_rclpy_mixins.node import ArenaMixinNode
-from arena_rclpy_mixins.spin import create_executor, spin_context, spin_node, start_loop_watchdog
+from arena_rclpy_mixins.spin import create_executor, run_main, spin_context, spin_node, start_loop_watchdog
 from example_interfaces.action import Fibonacci
 from std_msgs.msg import String
 from std_srvs.srv import SetBool
@@ -389,12 +390,16 @@ def main() -> None:
     elif mode == "async_broken_wait":
         BrokenWait.run_main("teardown_broken_wait")
     elif mode == "async_linger":
-        Storm.run_main("teardown_storm")
+        run_main(Storm, "teardown_storm")
         print("RETURNED", flush=True)
         time.sleep(1.0)
     elif mode == "async_finalize":
-        Storm.run_main("teardown_storm")
+        run_main(Storm, "teardown_storm")
         _FINALIZER = SlowFinalizer()
+    elif mode == "async_native_exit":
+        libc = ctypes.CDLL(None)
+        libc.__cxa_atexit(libc.abort, None, None)
+        Storm.run_main("teardown_storm")
     elif mode == "async_request":
         Requester.run_main("teardown_request")
     elif mode == "async_stubborn_children":

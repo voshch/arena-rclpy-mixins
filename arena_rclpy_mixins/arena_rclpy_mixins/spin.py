@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import asyncio.base_subprocess
-import atexit
 import contextlib
 import errno
 import faulthandler
@@ -13,7 +12,6 @@ import gc
 import os
 import signal
 import socket
-import sys
 import threading
 import time
 import traceback
@@ -30,6 +28,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.impl.implementation_singleton import rclpy_implementation as _rclpy
 from rclpy.signals import SignalHandlerOptions
 
+from arena_rclpy_mixins.entry import exit_now as exit_now
 from arena_rclpy_mixins.events_executor import DrainingEventsExecutor
 from arena_rclpy_mixins.stop_budget import CANCEL_S, LAUNCH_STOP_S
 
@@ -108,14 +107,6 @@ def _shutdown_executor_on_signal(executor: rclpy.executors.Executor, before_stop
         writer.close()
         signal.signal(signal.SIGTERM, previous[signal.SIGTERM])
         signal.signal(signal.SIGINT, signal.SIG_IGN if signalled.is_set() else previous[signal.SIGINT])
-
-
-def exit_now(code: int = 0) -> typing.NoReturn:
-    """Leave the process after its nodes shut down: flush the streams, run the atexit handlers and skip the native finalization."""
-    sys.stdout.flush()
-    sys.stderr.flush()
-    atexit._run_exitfuncs()
-    os._exit(code)
 
 
 def spin_node(node: rclpy.node.Node, *, executor: rclpy.executors.Executor | None = None, before_stop: Callable[[], None] | None = None) -> None:

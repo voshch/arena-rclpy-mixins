@@ -78,6 +78,10 @@ def test_async_main_absorbs_a_repeated_sigint_during_interpreter_finalization():
     _exits_quietly("async_finalize", again_after="FINALIZING")
 
 
+def test_a_node_program_exits_without_the_native_finalization():
+    _exits_quietly("async_native_exit")
+
+
 def test_async_main_request_shutdown_tears_down_quietly():
     proc = _run("async_request")
     assert proc.returncode == 0, proc.stderr

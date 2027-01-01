@@ -157,6 +157,9 @@ executor.
 `spin.py` owns process-level startup and teardown.
 
 `run_main(node_cls, *args, **kwargs)` calls `asyncio.run(async_main(...))`.
+It returns once the node is down. The classmethod `MyNode.run_main(...)`, for the `main()` of a
+program, exits the process through `exit_now()` instead, as `entry.run(module)` does after the
+module's `main()`.
 `async_main` initializes rclpy, creates the executor from `create_executor()`
 (`DrainingEventsExecutor` in `events_executor.py`), spins it in a thread-pool worker,
 installs `SIGINT`/`SIGTERM` handlers, calls `node.setup()`, and on shutdown
@@ -205,8 +208,9 @@ second, and the spin goes on.
 `node_host.py` is the program around it: its arguments are `<module>:<Class>` targets, each a
 node class that takes no arguments. A target that fails to start is logged and left out, and
 the process exits with status 1 when none started, and through `exit_now()` once the spin ends.
-`exit_now()` flushes the streams, runs the atexit handlers and leaves with `os._exit`, since the
-native finalization after an events executor can hang. Parameters and remaps of one node are
+`exit_now()` waits for the threads and thread pools, runs the atexit handlers, flushes the streams
+and leaves with `os._exit`, since the native finalization after an events executor can hang, and
+crashes when a DDS thread still runs. Parameters and remaps of one node are
 ordinary ROS arguments scoped by its name (`-r <node>:<from>:=<to>`, a params file with a
 `/**/<node>` section).
 `spin_context()` is a context manager that suppresses `KeyboardInterrupt` /

@@ -9,7 +9,7 @@ from .Async import AsyncNode
 from .LifecycleClient import AsyncLifecycleClient, LifecycleClient
 from .ROSParamServer import ROSParamServer
 from .ServiceNamespace import ServiceNamespace
-from .spin import run_main
+from .spin import exit_now, run_main
 from .Time import TimeNode
 
 if TYPE_CHECKING:
@@ -60,5 +60,6 @@ class ArenaMixinNode(ROSParamServer, LifecycleClient, AsyncLifecycleClient, Serv
 
     @classmethod
     def run_main(cls, *args: object, aiomonitor: bool = False, **kwargs: object) -> None:
-        """Standard entry: instantiate, spin, tear down cleanly. Subclass needs an async `setup()`."""
+        """Program entry: instantiate, spin, tear down cleanly and exit the process. Subclass needs an async `setup()`."""
         run_main(cls, *args, aiomonitor=aiomonitor, **kwargs)
+        exit_now()
